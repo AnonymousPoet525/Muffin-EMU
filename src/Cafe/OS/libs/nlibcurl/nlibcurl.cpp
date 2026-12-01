@@ -417,7 +417,7 @@ void _curl_set_default_parameters(CURL_t* curl)
 static std::atomic<uint32> s_curlPerformStarted{0}, s_curlPerformFinished{0};
 static std::atomic<sint32> s_curlPerformInFlight{0}, s_curlLastResult{-1};
 
-void nlibcurl_GetStats(uint32& started, uint32& finished, sint32& inFlight, sint32& lastResult)
+void GetPerformStats(uint32& started, uint32& finished, sint32& inFlight, sint32& lastResult)
 {
 	started = s_curlPerformStarted.load();
 	finished = s_curlPerformFinished.load();
@@ -1590,4 +1590,9 @@ CURLcode curl_global_init_mem(uint32 flags, MEMPTR<curl_malloc_callback> malloc_
 		return &s_COSnlibcurlModule;
 	}
 
+}
+// Global name for the iOS hang report (src/ios/Bridge/Core/IOSHangReport.cpp), outside namespace nlibcurl.
+void nlibcurl_GetStats(uint32& started, uint32& finished, sint32& inFlight, sint32& lastResult)
+{
+	nlibcurl::GetPerformStats(started, finished, inFlight, lastResult);
 }
