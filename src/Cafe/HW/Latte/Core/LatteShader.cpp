@@ -669,6 +669,50 @@ uint64 LatteSHRC_CalcGSAuxHash(LatteDecompilerShader* geometryShader, uint32* co
 	return auxHash;
 }
 
+#ifdef ENABLE_METAL
+Latte::E_GX2SURFFMT LatteTexture_ReconstructGX2Format(const Latte::LATTE_SQ_TEX_RESOURCE_WORD1_N& texUnitWord1, const Latte::LATTE_SQ_TEX_RESOURCE_WORD4_N& texUnitWord4);
+
+// The colour buffer (0-7) that pixel shader texture unit t reads in the given register state, or 255 if it reads none.
+// The same rules the decompiler applies when it compiles a shader (LatteDecompilerAnalyzer.cpp: 2D, one mip level, same
+// address, format and tile mode as an enabled colour buffer), but evaluated on the state being drawn now.
+//
+// The Metal backend turns such a read into a framebuffer fetch (the pixel already in the render target) when the shader
+// is compiled. The variant hash used to take that answer from the first compiled variant of the shader, so whichever
+// state a shader was first used in decided every later draw: a full-screen copy first used in a pass that read its own
+// target kept reading the target afterwards, showing what was already on screen instead of the image it was given.
+// Disney Infinity 1.0 showed exactly that on iOS: black studio intros, and the last loading frame frozen behind the
+// Toy Box HUD. With the live answer in the hash, each state gets its own correctly compiled variant; for the state the
+// first variant was compiled in the hash is unchanged, so existing shader caches still match.
+static uint8 LatteSHRC_LiveTextureRenderTargetIndex(LatteDecompilerShader* pixelShader, uint32* contextRegisters, uint8 t)
+{
+	const LatteContextRegister& lcr = *(const LatteContextRegister*)contextRegisters;
+	const auto& texRegister = lcr.SQ_TEX_START_PS[t];
+	const MPTR physAddr = (texRegister.word2.get_BASE_ADDRESS() << 8);
+	if (physAddr == MPTR_NULL)
+		return 255;
+	if (pixelShader->textureUnitDim[t] != Latte::E_DIM::DIM_2D)
+		return 255;
+	if (texRegister.word5.get_LAST_LEVEL() != 0)
+		return 255;
+	const auto tileMode = texRegister.word0.get_TILE_MODE();
+	const Latte::E_GX2SURFFMT format = LatteTexture_ReconstructGX2Format(texRegister.word1, texRegister.word4);
+	const uint8 colorBufferMask = LatteMRT::GetActiveColorBufferMask(pixelShader, lcr);
+	for (sint32 i = 0; i < LATTE_NUM_COLOR_TARGET; i++)
+	{
+		if ((colorBufferMask & (1 << i)) == 0)
+			continue;
+		const uint32* colorBufferRegBase = contextRegisters + (mmCB_COLOR0_BASE + i);
+		const MPTR colorBufferPhysMem = colorBufferRegBase[0] & 0xFFFFFF00;
+		const uint32 regColorInfo = colorBufferRegBase[mmCB_COLOR0_INFO - mmCB_COLOR0_BASE];
+		const auto colorBufferTileMode = (Latte::E_HWTILEMODE)((regColorInfo >> 8) & 0xF);
+		const Latte::E_GX2SURFFMT colorBufferFormat = LatteMRT::GetColorBufferFormat(i, lcr);
+		if (physAddr == colorBufferPhysMem && format == colorBufferFormat && tileMode == colorBufferTileMode)
+			return (uint8)i;
+	}
+	return 255;
+}
+#endif
+
 uint64 LatteSHRC_CalcPSAuxHash(LatteDecompilerShader* pixelShader, uint32* contextRegisters)
 {
 	// the render target state is read from the passed registers (the live GPU state while playing, the
@@ -728,7 +772,7 @@ uint64 LatteSHRC_CalcPSAuxHash(LatteDecompilerShader* pixelShader, uint32* conte
 		{
 		    uint8 t = pixelShader->textureUnitList[i];
 		    auxHash = std::rotl<uint64>(auxHash, 11);
-			auxHash += (uint64)pixelShader->textureRenderTargetIndex[t];
+			auxHash += (uint64)LatteSHRC_LiveTextureRenderTargetIndex(pixelShader, contextRegisters, t);
 		}
 
 		// Color buffers
