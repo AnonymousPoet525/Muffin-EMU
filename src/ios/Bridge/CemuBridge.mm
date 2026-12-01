@@ -816,7 +816,10 @@ const char* cemu_bridge_memory_report_text(void) {
     auto& w = LatteWait::Get();
     if (w.memStatsValid.load())
     {
-        snprintf(line, sizeof(line), "\nGPU: %u MB (textures %u = %u MB, buffers %u MB, staging %u MB, readback %u MB), evicted %u",
+        // The device total includes the guest memory mapped for the GPU (~1 GB), which is not the GPU's own
+        const unsigned deviceMB = (unsigned)w.memDeviceMB.load(), hostMappedMB = (unsigned)w.memHostMappedMB.load();
+        const unsigned gpuOwnMB = deviceMB > hostMappedMB ? deviceMB - hostMappedMB : 0;
+        snprintf(line, sizeof(line), "\nGPU: %u MB of its own (textures %u = %u MB, buffers %u MB, staging %u MB, readback %u MB), evicted %u",
                  gpuOwnMB, (unsigned)w.memTextureCount.load(), (unsigned)w.memTextureMB.load(),
                  (unsigned)w.memBufferCacheMB.load(), (unsigned)w.memStagingMB.load(), (unsigned)w.memReadbackMB.load(),
                  (unsigned)w.texturesEvicted.load());
