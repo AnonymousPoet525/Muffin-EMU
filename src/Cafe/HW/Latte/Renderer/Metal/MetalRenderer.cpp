@@ -3830,7 +3830,26 @@ void MetalRenderer::UpdateMemoryStatsAndRelievePressure()
             smallHeadroom ? "small" : "standard", m_startAvailableMemory / MB, lowMark / MB, criticalMark / MB);
     }
     if (!evictionRequested && available >= lowMark)
+    {
+        m_evictBackoffMs = 0;
         return;
+    }
+
+    // Between the low and the critical mark nothing is urgent. A game whose working set simply sits there (Swap Force
+    // runs with ~520 MB left against a 650 MB mark) used to lose a few textures every half second, each one decoded
+    // again on its next use: up to 1.4 s of texture decoding per 5 s and a hitch each time. So, above the critical
+    // mark, only textures idle for the profile's age are taken, and a pass that frees little backs off (1 s doubling
+    // to 30 s) until free memory falls further. Below the critical mark, or on an iOS memory warning, it is immediate.
+    const bool urgent = evictionRequested || available < criticalMark;
+    if (!urgent)
+    {
+        const bool fellFurther = m_lastEvictAvailable != 0 && available + 48 * MB < m_lastEvictAvailable;
+        if (!fellFurther && m_evictBackoffMs != 0 && now - m_lastEvictPass < std::chrono::milliseconds(m_evictBackoffMs))
+            return;
+    }
+    m_lastEvictPass = now;
+    const uint32 minIdleMs = urgent ? 0 : DeviceCaps::GetBudgets().evictIdleMillis;
+    const uint32 idleTickNow = GetTickCount();
 
     // Delete what LatteTC says is safe (unused for several frames and restorable from guest memory, or
     // overwritten), bounded per pass so it cannot stall a frame.
@@ -3841,6 +3860,8 @@ void MetalRenderer::UpdateMemoryStatsAndRelievePressure()
     {
         if (deleted >= 200)
             break;
+        if (minIdleMs != 0 && (idleTickNow - texture->lastAccessTick) < minIdleMs)
+            continue;
         // deleting one texture can delete related ones, so make sure this one is still alive
         const auto& live = LatteTexture::GetAllTextures();
         if (std::find(live.begin(), live.end(), texture) == live.end())
@@ -3887,6 +3908,16 @@ void MetalRenderer::UpdateMemoryStatsAndRelievePressure()
             }
         }
     }
+    if (!urgent)
+    {
+        m_lastEvictAvailable = available;
+        if (freedBytes < 16 * MB)
+            m_evictBackoffMs = std::min<uint32>(30000, m_evictBackoffMs == 0 ? 1000 : m_evictBackoffMs * 2);
+        else
+            m_evictBackoffMs = 0;
+    }
+    else
+        m_evictBackoffMs = 0;
     if (deleted > 0)
     {
         w.texturesEvicted.fetch_add(deleted, std::memory_order_relaxed);
@@ -4665,6 +4696,27 @@ void MetalRenderer::SwapBuffer(bool mainWindow)
     auto commandBuffer = GetCommandBuffer();
     layer.PresentDrawable(commandBuffer);
     (mainWindow ? PerfTelemetry::Get().tvPresents : PerfTelemetry::Get().padPresents).fetch_add(1, std::memory_order_relaxed);
+    if (mainWindow)
+    {
+        // frame pacing for the perf line and the Diagnostics overlay
+        auto& pc = PerfTelemetry::Get();
+        const uint64_t nowNs = PerfTelemetry::NowNs();
+        const uint64_t lastNs = pc.lastTvPresentNs.exchange(nowNs, std::memory_order_relaxed);
+        if (lastNs != 0 && nowNs > lastNs)
+        {
+            const uint64_t us = (nowNs - lastNs) / 1000;
+            if (us < 2000000) // a pause or a title switch is not a frame
+            {
+                pc.frameIntervalSumUs.fetch_add(us, std::memory_order_relaxed);
+                pc.frameIntervals.fetch_add(1, std::memory_order_relaxed);
+                if (us > 50000)
+                    pc.frameSpikes.fetch_add(1, std::memory_order_relaxed);
+                uint32_t prev = pc.frameIntervalMaxUs.load(std::memory_order_relaxed);
+                while ((uint32_t)us > prev && !pc.frameIntervalMaxUs.compare_exchange_weak(prev, (uint32_t)us, std::memory_order_relaxed))
+                    ;
+            }
+        }
+    }
 }
 
 void MetalRenderer::EnsureImGuiBackend()

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 
 #include "util/helpers/fspinlock.h"
 #include "Cafe/OS/RPL/COSModule.h"
@@ -394,4 +395,21 @@ namespace snd_core
 
 	COSModule* GetModuleSndCore1();
 	COSModule* GetModuleSndCore2();
+
+	// Measurements of the emulated mixer for the hang report (IOSHangReport.cpp). Written by the AX thread, read by
+	// anyone; nothing here changes what is played.
+	struct AXDiagnostics
+	{
+		std::atomic<uint64> tvFrames{0};          // AX frames handed to the TV output (333.3 per second in real time)
+		std::atomic<uint64> tvSamplesClamped{0};  // TV mix samples beyond 16 bits, cut off before output (the game's mix clipping)
+		std::atomic<uint64> drcSamplesClamped{0}; // the same for the GamePad mix
+		std::atomic<uint64> tvSamples{0};
+		std::atomic<uint32> tvPeak{0};            // largest TV mix magnitude since the last report, before clamping
+		std::atomic<uint32> voicesMax{0};         // most voices mixed in one frame since the last report
+		std::atomic<uint32> streamingVoices{0};   // looping PCM16 voices whose buffer the game rewrites (FMOD-style streams)
+		std::atomic<uint64> streamPasses{0};      // loop passes of those voices with sound in them
+		std::atomic<uint64> streamPassesStale{0}; // passes where most of the first half still held the previous pass's samples
+	};
+	extern AXDiagnostics g_axDiagnostics;
+	void AXDiagnostics_Reset();
 }

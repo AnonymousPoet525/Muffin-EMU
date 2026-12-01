@@ -540,4 +540,72 @@ namespace muffin_audio
 		MixerStats m_stats;
 		float m_gain = 1.0f; // render-only
 	};
+
+	// Stream starvation check for one looping voice (used by snd_core's ax_mix.cpp). Middleware such as FMOD mixes in
+	// software and plays the result through a looping voice whose buffer it keeps rewriting behind the read position.
+	// If its mixer thread falls behind, the voice wraps round and plays the previous pass again: the sound repeats,
+	// layers over itself and smears like an echo. Call OnWrap each time the voice wraps, with the first half of its loop:
+	// that half was played half a pass ago, so it must have been rewritten since the previous wrap. A voice whose loop
+	// never changes is an ordinary looped sound effect and is never counted.
+	struct LoopPassResult
+	{
+		bool counted = false;          // a pass of a streamed voice with sound in it
+		bool stale = false;            // most of the first half still held the previous pass's samples
+		bool becameStreaming = false;  // first time this voice's buffer was seen to change
+	};
+
+	class LoopPassTracker
+	{
+	public:
+		static constexpr uint32_t kSegments = 8;
+
+		void Reset() { *this = LoopPassTracker{}; }
+		bool IsStreaming() const { return m_streaming; }
+
+		LoopPassResult OnWrap(const uint8_t* firstHalf, size_t bytes)
+		{
+			LoopPassResult r;
+			const size_t segBytes = bytes / kSegments;
+			if (segBytes == 0)
+				return r;
+			uint64_t h[kSegments];
+			bool sound = false;
+			for (uint32_t s = 0; s < kSegments; s++)
+			{
+				uint64_t hash = 1469598103934665603ull;
+				const uint8_t* p = firstHalf + s * segBytes;
+				for (size_t i = 0; i < segBytes; i++)
+				{
+					sound = sound || p[i] != 0;
+					hash = (hash ^ p[i]) * 1099511628211ull;
+				}
+				h[s] = hash;
+			}
+			if (m_hasPrev)
+			{
+				uint32_t same = 0;
+				for (uint32_t s = 0; s < kSegments; s++)
+					same += h[s] == m_seg[s] ? 1 : 0;
+				if (same < kSegments && !m_streaming)
+				{
+					m_streaming = true;
+					r.becameStreaming = true;
+				}
+				if (m_streaming && sound)
+				{
+					r.counted = true;
+					r.stale = same >= kSegments / 2;
+				}
+			}
+			for (uint32_t s = 0; s < kSegments; s++)
+				m_seg[s] = h[s];
+			m_hasPrev = true;
+			return r;
+		}
+
+	private:
+		uint64_t m_seg[kSegments]{};
+		bool m_hasPrev = false;
+		bool m_streaming = false;
+	};
 }

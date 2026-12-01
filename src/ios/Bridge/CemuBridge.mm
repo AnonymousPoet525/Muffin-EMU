@@ -1519,6 +1519,8 @@ namespace {
         uint64_t textureDecodeNs = 0;
         uint32_t jitBlocks = 0, jitInvalidations = 0, jitArenaReleases = 0, jitArenaAllocFails = 0;
         uint64_t jitCompileNs = 0;
+        uint64_t frameIntervalSumUs = 0;
+        uint32_t frameIntervals = 0, frameSpikes = 0;
     };
 
     PerfSnapshot ios_perf_take()
@@ -1527,7 +1529,10 @@ namespace {
         PerfSnapshot s;
         s.at = std::chrono::steady_clock::now();
         s.frames = LatteGPUState.frameCounter;
-        s.flips = LatteGPUState.flipCounter;
+        s.flips = c.vsyncs.load(std::memory_order_relaxed); // LatteGPUState.flipCounter only moves for one title
+        s.frameIntervalSumUs = c.frameIntervalSumUs.load(std::memory_order_relaxed);
+        s.frameIntervals = c.frameIntervals.load(std::memory_order_relaxed);
+        s.frameSpikes = c.frameSpikes.load(std::memory_order_relaxed);
         s.ppcIdleNs = c.ppcIdleNs.load(std::memory_order_relaxed);
         s.gpuIdleNs = c.gpuIdleNs.load(std::memory_order_relaxed);
         s.gpuSyncNs = c.gpuSyncNs.load(std::memory_order_relaxed);
@@ -1601,6 +1606,16 @@ namespace {
         const uint32_t jitBlocks = b.jitBlocks - a.jitBlocks;
         const double jitMs = (double)(b.jitCompileNs - a.jitCompileNs) / 1e6;
         const int thermal = ios_thermal_state();
+        const uint32_t intervals = b.frameIntervals - a.frameIntervals;
+        const double frameAvgMs = intervals ? (double)(b.frameIntervalSumUs - a.frameIntervalSumUs) / 1000.0 / intervals : 0.0;
+        const double frameWorstMs = (double)PerfTelemetry::Get().frameIntervalMaxUs.exchange(0, std::memory_order_relaxed) / 1000.0;
+        const uint32_t frameSpikes = b.frameSpikes - a.frameSpikes;
+        static double s_sessionSecs = 0.0, s_sessionFrames = 0.0;
+        static uint64_t s_sessionTitle = 0;
+        if (s_sessionTitle != CafeSystem::GetForegroundTitleId()) { s_sessionTitle = CafeSystem::GetForegroundTitleId(); s_sessionSecs = s_sessionFrames = 0.0; }
+        s_sessionSecs += dt;
+        s_sessionFrames += hostPresents;
+        const double sessionFps = s_sessionSecs > 0.0 ? s_sessionFrames / s_sessionSecs : 0.0;
 
         // Which resource the window points at, in the order the checks are trustworthy: no frames
         // at all, then the title simply being at a frame cap at full speed, then the GPU (its own
@@ -1642,18 +1657,20 @@ namespace {
             "perf {:.0f}s: fps host {:.1f} game {:.1f} vsync {:.1f} (speed {:.0f}%) | ppc thread run {:.0f}% wait {:.0f}% | "
             "gpu thread busy {:.0f}% idle {:.0f}% sync {:.0f}% (drawable {:.0f} ms) | metal gpu {:.1f} ms/frame ({:.0f}% busy, {:.1f} cb/frame) | "
             "compiled shaders {} ({:.0f} ms) pipelines {} ({:.0f} ms, {} on the gpu thread) | texture decodes {} ({:.0f} ms) | "
-            "jit blocks {} ({:.0f} ms) invalidated {} arena released {} alloc-failed {} used {}/{} MB | thermal {} | limit: {}",
+            "jit blocks {} ({:.0f} ms) invalidated {} arena released {} alloc-failed {} used {}/{} MB | thermal {} | limit: {} | "
+            "frame time avg {:.1f} ms worst {:.0f} ms, {} over 50 ms | session avg {:.1f} fps",
             dt, hostFps, guestFps, vsyncRate, speedPct, ppcRun * 100.0, ppcWait * 100.0,
             gpuThreadBusy * 100.0, gpuIdle * 100.0, gpuSync * 100.0, (double)(b.drawableWaitNs - a.drawableWaitNs) / 1e6,
             mtlMsPerFrame, mtlBusy * 100.0, cbPerFrame,
             shaders, shaderMs, pipelines, pipelineMs, pipelinesOnGpuThread, textureDecodes, textureDecodeMs,
             jitBlocks, jitMs, b.jitInvalidations - a.jitInvalidations, b.jitArenaReleases - a.jitArenaReleases, b.jitArenaAllocFails - a.jitArenaAllocFails,
             (uint64_t)(PPCRecompiler_getJitArenaUsed() / (1024 * 1024)), (uint64_t)(PPCRecompiler_getJitArenaSize() / (1024 * 1024)),
-            ios_thermal_name(thermal), PerfTelemetry::BottleneckName(verdict));
+            ios_thermal_name(thermal), PerfTelemetry::BottleneckName(verdict), frameAvgMs, frameWorstMs, frameSpikes, sessionFps);
 
-        char line[160];
-        snprintf(line, sizeof(line), "host %.1f game %.1f fps | ppc %.0f%% gpu thread %.0f%% metal %.1f ms | %s",
-            hostFps, guestFps, ppcRun * 100.0, gpuThreadBusy * 100.0, mtlMsPerFrame, PerfTelemetry::BottleneckName(verdict));
+        char line[320];
+        snprintf(line, sizeof(line), "host %.1f game %.1f fps (session avg %.1f) | frame %.1f ms avg, worst %.0f ms, %u hitches | ppc %.0f%% gpu thread %.0f%% metal %.1f ms | shaders %u pipelines %u textures %u (%.0f ms) | %s",
+            hostFps, guestFps, sessionFps, frameAvgMs, frameWorstMs, frameSpikes, ppcRun * 100.0, gpuThreadBusy * 100.0, mtlMsPerFrame,
+            shaders, pipelines, textureDecodes, textureDecodeMs, PerfTelemetry::BottleneckName(verdict));
         std::lock_guard<std::mutex> lock(g_perfLineMutex);
         g_perfLine = line;
     }

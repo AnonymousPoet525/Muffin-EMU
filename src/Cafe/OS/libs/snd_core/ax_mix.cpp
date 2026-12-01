@@ -3,6 +3,8 @@
 #include "Cafe/HW/MMU/MMU.h"
 #include "Cafe/OS/libs/coreinit/coreinit_Memory.h"
 #include "config/ActiveSettings.h"
+#include "audio/AudioMixCore.h"
+#include <unordered_map>
 
 void mic_updateOnAXFrame();
 
@@ -918,6 +920,70 @@ namespace snd_core
 		// todo
 	}
 
+	AXDiagnostics g_axDiagnostics;
+
+	// Stream starvation check. Middleware such as FMOD mixes in software and plays the result through a looping PCM16
+	// voice whose buffer it keeps rewriting just behind the read position. If its mixer thread falls behind, the voice
+	// wraps round and plays the previous pass again: the sound repeats, layers over itself and smears like an echo.
+	// At each wrap the first half of the loop must have been rewritten since the last wrap (it was played a full
+	// half-pass ago), so eight hashes of it are compared with the previous wrap's. Voices whose loop never changes are
+	// ordinary looped sound effects and are ignored.
+	namespace
+	{
+		struct LoopWatch
+		{
+			uint32 loop = 0, end = 0, ext = 0;
+			muffin_audio::LoopPassTracker tracker; // the comparison itself, unit-tested in tests/audio
+		};
+		std::unordered_map<uint32, LoopWatch> s_loopWatch; // AX thread only
+
+		void AXDiag_CheckLoopWrap(AXVPBInternal_t* v, uint32 offsetBefore)
+		{
+			if (!v->internalOffsets.loopFlag || _swapEndianU16(v->internalOffsets.format) != AX_FORMAT_PCM16)
+				return;
+			const uint32 offsetAfter = v->internalOffsets.GetCurrentOffset32();
+			if (offsetAfter >= offsetBefore)
+				return; // no wrap in this frame
+			const uint32 loop = v->internalOffsets.GetLoopOffset32() & 0x0FFFFFFF;
+			const uint32 end = v->internalOffsets.GetEndOffset32() & 0x0FFFFFFF;
+			if (end <= loop || end - loop < 1024 || end - loop > (1u << 21))
+				return;
+			const uint32 ext = _swapEndianU16(v->internalOffsets.ptrHighExtension);
+			const uint32 startByte = (loop * 2) | (ext << 29);
+			const uint32 halfBytes = ((end - loop + 1) / 2) * 2;
+			if (!memory_isAddressRangeAccessible(startByte, halfBytes))
+				return;
+			LoopWatch& w = s_loopWatch[memory_getVirtualOffsetFromPointer(v)];
+			if (w.loop != loop || w.end != end || w.ext != ext)
+			{
+				w = LoopWatch{};
+				w.loop = loop;
+				w.end = end;
+				w.ext = ext;
+			}
+			const auto r = w.tracker.OnWrap(memory_getPointerFromVirtualOffset(startByte), halfBytes);
+			if (r.becameStreaming)
+				g_axDiagnostics.streamingVoices.fetch_add(1, std::memory_order_relaxed);
+			if (r.counted)
+			{
+				g_axDiagnostics.streamPasses.fetch_add(1, std::memory_order_relaxed);
+				if (r.stale)
+					g_axDiagnostics.streamPassesStale.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+	}
+
+	void AXDiagnostics_Reset()
+	{
+		s_loopWatch.clear();
+		auto& d = g_axDiagnostics;
+		for (auto* c : { &d.tvFrames, &d.tvSamplesClamped, &d.drcSamplesClamped, &d.tvSamples, &d.streamPasses, &d.streamPassesStale })
+			c->store(0);
+		d.tvPeak.store(0);
+		d.voicesMax.store(0);
+		d.streamingVoices.store(0);
+	}
+
 	void AXMix_ProcessVoices(AXVPBInternal_t* firstVoice)
 	{
 		if (firstVoice == nullptr)
@@ -926,9 +992,13 @@ namespace snd_core
 		AXVPBInternal_t* internalVoice = firstVoice;
 		cemu_assert_debug(sndGeneric.initParam.frameLength == 0);
 		float tmpSampleBuffer[AX_SAMPLES_MAX];
+		uint32 voiceCount = 0;
 		while (internalVoice)
 		{
+			++voiceCount;
+			const uint32 offsetBefore = internalVoice->internalOffsets.GetCurrentOffset32();
 			AXVoiceMix_DecodeSamples(internalVoice, tmpSampleBuffer, sampleCount);
+			AXDiag_CheckLoopWrap(internalVoice, offsetBefore);
 			AXVoiceMix_ApplyADSR(internalVoice, tmpSampleBuffer, sampleCount);
 			AXVoiceMix_ApplyBiquad(internalVoice, tmpSampleBuffer, sampleCount);
 			AXVoiceMix_ApplyLowPass(internalVoice, tmpSampleBuffer, sampleCount);
@@ -936,6 +1006,9 @@ namespace snd_core
 			// next
 			internalVoice = internalVoice->nextToProcess.GetPtr();
 		}
+		uint32 prevMax = g_axDiagnostics.voicesMax.load(std::memory_order_relaxed);
+		while (voiceCount > prevMax && !g_axDiagnostics.voicesMax.compare_exchange_weak(prevMax, voiceCount, std::memory_order_relaxed))
+			;
 	}
 
 	void AXMix_MergeBusSamples(float* input, sint32* output, sint32 sampleCount, uint16& volume, sint16 delta)

@@ -3,6 +3,12 @@
 #include "config/ActiveSettings.h"
 #include "Cafe/CafeSystem.h"
 #include "Cafe/HW/Latte/Core/PerfTelemetry.h"
+#include <algorithm>
+#include <map>
+#include <mutex>
+#include <string>
+#include <tuple>
+#include <vector>
 
 //#define BENCHMARK_TEXTURE_DECODING		// if defined, time it takes to decode textures will be measured and logged to log.txt
 
@@ -642,6 +648,40 @@ void LatteTextureLoader_loadTextureDataIntoSlice(LatteTexture* hostTexture, sint
 	}
 }
 
+// Which textures are being decoded, for the hang report (IOSHangReport.cpp): a video played by a software decoder
+// shows up as the same few surfaces re-uploaded every frame, with their formats and sizes.
+namespace
+{
+	struct DecodeTallyKey
+	{
+		uint32 format, width, height, tileMode;
+		bool operator<(const DecodeTallyKey& o) const
+		{
+			return std::tie(format, width, height, tileMode) < std::tie(o.format, o.width, o.height, o.tileMode);
+		}
+	};
+	std::mutex s_decodeTallyMutex;
+	std::map<DecodeTallyKey, uint32> s_decodeTally;
+}
+
+std::vector<std::string> LatteTextureLoader_TakeDecodeTally(size_t maxEntries)
+{
+	std::map<DecodeTallyKey, uint32> tally;
+	{
+		std::lock_guard _l(s_decodeTallyMutex);
+		tally.swap(s_decodeTally);
+	}
+	std::vector<std::pair<uint32, DecodeTallyKey>> sorted;
+	for (const auto& [k, n] : tally)
+		sorted.emplace_back(n, k);
+	std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	std::vector<std::string> out;
+	for (size_t i = 0; i < sorted.size() && i < maxEntries; i++)
+		out.push_back(fmt::format("{}x{} format 0x{:04x} tile {} x{}", sorted[i].second.width, sorted[i].second.height,
+								  sorted[i].second.format, sorted[i].second.tileMode, sorted[i].first));
+	return out;
+}
+
 void LatteTextureLoader_UpdateTextureSliceData(LatteTexture* tex, uint32 sliceIndex, uint32 mipIndex, MPTR physImagePtr, MPTR physMipPtr, Latte::E_DIM dim, uint32 width, uint32 height, uint32 depth, uint32 mipLevels, uint32 pitch, Latte::E_HWTILEMODE tileMode, uint32 swizzle, bool dumpTex)
 {
 	LatteTextureLoaderCtx textureLoader = { 0 };
@@ -706,6 +746,12 @@ void LatteTextureLoader_UpdateTextureSliceData(LatteTexture* tex, uint32 sliceIn
 	if (tex->overwriteInfo.hasFormatOverwrite == false && tex->overwriteInfo.hasResolutionOverwrite == false)
 	{
 		PerfTelemetry::Get().textureDecodes.fetch_add(1, std::memory_order_relaxed);
+		if (mipIndex == 0 && sliceIndex == 0)
+		{
+			std::lock_guard _l(s_decodeTallyMutex);
+			if (s_decodeTally.size() < 512)
+				++s_decodeTally[DecodeTallyKey{(uint32)tex->format, (uint32)width, (uint32)height, (uint32)tileMode}];
+		}
 		PerfTelemetry::ScopedTimer textureDecodeTimer(PerfTelemetry::Get().textureDecodeNs);
 		// A decode that can't get memory (a huge scratch buffer during a scene load, say) used to throw
 		// std::bad_alloc out of the GPU thread and stop the game. Treat it like a missing upload buffer:

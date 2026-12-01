@@ -701,6 +701,10 @@ private:
     std::chrono::steady_clock::time_point m_lastMemoryCheck;
     uint32 m_memoryPressureLogs = 0;
     uint64 m_startAvailableMemory = 0;
+    // texture eviction backoff between the low and critical marks (UpdateMemoryStatsAndRelievePressure)
+    std::chrono::steady_clock::time_point m_lastEvictPass{};
+    uint64 m_lastEvictAvailable = 0;
+    uint32 m_evictBackoffMs = 0;
 
     // Draw breadcrumbs (see MetalDrawBreadcrumb)
     // Ring capacity is set when the renderer is created, large enough to cover every draw in the command buffers

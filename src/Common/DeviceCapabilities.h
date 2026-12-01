@@ -129,6 +129,7 @@ namespace DeviceCaps
 		bool multicoreViable = true;                          // three host threads for the emulated cores
 		uint32_t maxHostThreads = 3;                          // most host threads the emulated cores may use here (1 to 3)
 		int32_t evictionShiftPercent = 0;                     // memory profile: start texture eviction earlier (+) or later (-)
+		uint32_t evictIdleMillis = 5000;                      // above the critical mark, only evict textures idle at least this long
 	};
 
 	// The player's memory profile (Settings > CPU > Memory profile). Applied to the budgets below when a game starts;
@@ -218,11 +219,13 @@ namespace DeviceCaps
 			b.stagingChunkBytes = std::max<uint64_t>(8 * MB, b.stagingChunkBytes / 2);
 			b.textureReadbackBytes = std::max<uint64_t>(16 * MB, b.textureReadbackBytes / 2);
 			b.evictionShiftPercent = 10;
+			b.evictIdleMillis = 2000;
 		}
 		else if (profile == MemoryProfile::Performance)
 		{
 			b.stagingChunkBytes = std::min<uint64_t>(b.stagingChunkBytes * 2, 64 * MB);
 			b.evictionShiftPercent = -5;
+			b.evictIdleMillis = 10000;
 		}
 		// The emulated console has three cores; a mode with N host threads needs N performance cores.
 		const uint32_t hostCores = info.perfCores != 0 ? info.perfCores : info.logicalCores;

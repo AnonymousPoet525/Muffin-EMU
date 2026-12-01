@@ -271,3 +271,116 @@ boot.
 Cemu renders at the game's native resolution: 1280×720 for most titles, below the iPhone 11's 1792×828
 panel. "Resolution" only scales presentation. Rendering above native would need resolution graphic packs.
 Rendering below native would change game output, so it was not done.
+
+## 7. Third cycle: what the first iPhone 11 logs showed
+
+Two device logs from build f9a21dd were read line by line: Swap Force and Disney Infinity 1.0, about 2 minutes each,
+with Diagnostics on. What they establish, and what they don't:
+
+### Swap Force audio
+
+| Observation (log) | What it means |
+| --- | --- |
+| `TV stream 48000 Hz, 1 ch, 576 frames per block` | TV channels was set to Mono on the device. The tester reports that every TV and GamePad channel setting sounds the same, so Mono is **not** the cause. |
+| `GamePad mix vs TV 0 frames compared` | GamePad audio was off. The mirror handling from cycle 2 never ran, so it can't be the cause either. |
+| `CPU cores: one core` | All three emulated cores share one host thread on the A13, including FMOD's mixer thread. |
+| `thermal serious` from launch | iOS was already throttling when the session started; the device was still hot from the previous session. |
+
+The emulated mixer (snd_core: ax_mix, ax_ist, ax_aux, ax_voice) was compared with current upstream Cemu. Apart from how
+the static buffers are declared, it is identical, and upstream lists no Swap Force audio problem. The iOS output path
+passes 48 kHz audio through bit-exactly at the default volume (unit-tested).
+
+That leaves two places the distortion can come from. The logs couldn't separate them, because the per-stream
+statistics were only shown on screen.
+
+1. **The game's own mix on this device.** Swap Force and Disney Infinity mix in FMOD. They play the result through
+   looping AX voices whose buffers FMOD refills just behind the read position. If FMOD's mixer thread runs late (one
+   host thread for three emulated cores, plus a throttled CPU), the voice wraps round and plays the previous pass
+   again. That sounds exactly like the reported symptoms: layered, echo-like, smeared and boomy.
+2. **Clipping inside the console mix.** ax_out.cpp cuts the 32-bit mix down to 16 bits, which would sound loud,
+   harsh and blown out.
+
+This build measures both directly:
+
+- `Game audio streams: N streamed voices; P loop passes, S replayed old samples …`
+  - A streamed voice is one whose loop buffer the game rewrites.
+  - A pass counts as "replayed" when, at the wrap, most of the first half of the loop still holds the previous pass's
+    samples.
+  - Looped sound effects, whose buffers never change, are never counted.
+  - The comparison is `muffin_audio::LoopPassTracker` in AudioMixCore.h, covered by new unit tests.
+- `Game audio (AX): F frames/s (real time is 333), up to V voices, mix peak X% of full scale, C samples clipped inside the console mix`
+  measures clipping before any iOS code touches the sound.
+- The full iOS output block is now written to the log every 15 s, not only shown on screen: route, rate, queue depth,
+  underruns, overruns, trims, limiter and rail samples.
+
+The HOME menu's **Record audio** taps the TV mix before the iOS output stage. If a recording sounds as bad as the
+speaker, the emulated mix is wrong; if it sounds right, the output stage is.
+
+### Disney Infinity 1.0
+
+| Observation | What it means |
+| --- | --- |
+| `Video (system H.264 decoder): 0 sessions opened` throughout | The studio intros don't use H.264. |
+| ~90 texture decodes per second during the intros, GPU otherwise idle | Three surfaces are re-uploaded per frame: a software video decoder's Y/U/V planes. |
+| Game files: 104 `.bik` files; the intros are `assets/fmv/avlogo.bik`, `logo_hi_wiu.bik` and `fe_attract.bik` | The intros are Bink video, decoded by the game on the CPU and drawn through ordinary textures and a YUV→RGB shader. The black intros are a texture-format, shader or render-target problem in the Metal path, not a video-decoder problem. |
+| After the 102-1021 dialog: 22.5 fps, PPC thread 94% busy, `GPU: idle`, no new JIT blocks, no texture decodes | The game is running, not deadlocked, and not loading anything. |
+| `[Octane] GameThread` RUNNING in the same system call in every report; Renderer READY | One thread is spinning on a call. The report printed bare addresses, so the call couldn't be named. |
+| `Infinity Base: … last 0xa1, 0 unknown`; one 0xA1 every 2.5 s; nothing queued | The base answers every command, and the game polls for figures normally. |
+| `Network (nlibcurl): 0 requests` | The Disney account step doesn't go through nlibcurl. |
+
+New in the hang report for the next run:
+
+- **Every guest thread with its system function and callers by name**, from Cemu's import symbol table (for example
+  `coreinit.OSSleepTicks <- game-m2+0x1a2b3c`), plus its share of emulated CPU time since the previous report.
+- **Unimplemented system calls**, with call counts.
+  - The ARM64 recompiler used to answer these with 0 silently; they're now logged on first use.
+  - A title waiting for one of them to succeed spins exactly like the GameThread above.
+- **File activity:** files opened and read, and megabytes read since the last report, which shows whether the game is
+  still loading.
+- **Texture formats and sizes decoded** since the last report. During the intros this names the Bink planes' formats,
+  so the Metal mapping for exactly those can be checked.
+
+The Cemu wiki lists Disney Infinity 1.0 as "Loads" on Cemu 1.22 to 2.0 (stuck at an ErrEula before the main menu) and
+"Playable" on 2.7. The local dump has no update installed (base title only; see below), and the wiki doesn't record
+which update the 2.7 tester used.
+
+### Gameplay stutter: texture eviction thrash (fixed)
+
+Both logs show `Metal: memory is low (~520 MB left), deleted 2 unused textures` every half second for minutes, and one
+5-second window shows `texture decodes 662 (1266 ms)`.
+
+- **Cause.** Both games sat between the low mark (~650 MB free) and the critical mark (~400 MB) with a stable working
+  set. Every pass threw out textures unused for only three frames. The game then needed them again and decoded them
+  again, with a hitch each time.
+- **Fix, between the two marks:**
+  - Only textures idle for the memory profile's minimum age are evicted: 2 s for Low Memory, 5 s for Balanced, 10 s
+    for Performance.
+  - A pass that frees less than 16 MB backs off, starting at 1 s and doubling up to 30 s, until free memory drops by
+    another 48 MB.
+- **Unchanged:** below the critical mark, and on an iOS memory warning, eviction is still immediate.
+
+### Perf line fixes
+
+- **`vsync 0.0 (speed 0%)` in every window.** The count came from `LatteGPUState.flipCounter`, which only moves for
+  one title. Emulated vsyncs are now counted where they are signalled.
+- **New per-window figures:** average frame time, worst frame, frames over 50 ms, and the session's average FPS. They
+  appear in the log line and in the Diagnostics overlay, which now also shows the shader, pipeline and texture-decode
+  counts.
+
+### Local game files (test inputs, never committed or uploaded)
+
+| File | Size (bytes) | SHA-256 | ZArchive check |
+| --- | --- | --- | --- |
+| Disney Infinity (USA) (En,Fr,Es,Pt).wua | 9,390,626,015 | 9dfb9357a6f21d501a683d4cab10f1f8bb8c7907ee332e3e026c8b641cf113c1 | footer valid, embedded hash matches |
+| Skylanders - Swap Force (USA) (En,Fr,Es,Pt).wua | 13,469,765,512 | 299740a5f8ba6a246c17c37229c434d67f6bd823484c573c0b372bd9fe79742e | footer valid, embedded hash matches |
+
+- **Contents.** Each archive holds a single base title (`0000000000000000_v0`), with no update and no DLC.
+  - Disney Infinity: the device log reports title 00050000-10132900, title version v1 in app.xml, USA.
+  - Swap Force: the device log reports title 00050000-10139200, v0, USA.
+  - Both booted on the iPhone from these same files.
+- **Keys.** WUA archives are already decrypted, so no keys are involved.
+- **What was read.** A read-only ZArchive lister written for this (kept outside the repository) read the file trees,
+  the sizes and the embedded integrity hash.
+- **What wasn't read.** File *contents* are zstd-compressed, and no zstd library that a native Windows program can use
+  is installed here. So the RPX, the Bink headers and FMOD's settings weren't read.
+- **No desktop comparison.** Desktop Cemu isn't installed on this PC.

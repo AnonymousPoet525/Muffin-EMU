@@ -967,6 +967,7 @@ void* PPCRecompiler_virtualHLE(PPCInterpreter_t* ppcInterpreter, uint32 hleFuncI
 	void* prevRSPTemp = ppcInterpreter->rspTemp;
 	if (hleFuncId == 0xFFD0)
 	{
+		PPCInterpreter_noteUnsupportedHLECall(ppcInterpreter->instructionPointer);
 		ppcInterpreter->remainingCycles -= 500; // let subtract about 500 cycles for each HLE call
 		ppcInterpreter->gpr[3] = 0;
 		PPCInterpreter_nextInstruction(ppcInterpreter);

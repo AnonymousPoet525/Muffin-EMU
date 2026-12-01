@@ -250,9 +250,59 @@ namespace snd_core
 		return nullptr;
 	}
 
+	// The final mix is 32-bit; the output is 16-bit. Samples beyond that are cut off here, exactly as before, but now
+	// counted (AXDiagnostics), so a mix that clips inside the emulated console can be told apart from distortion
+	// added later by the host's audio output.
+	inline sint16 AXOut_ClampCounted(sint32 beValue, uint32& clamped, uint32& peak)
+	{
+		sint32 v = _swapEndianS32(beValue);
+		const uint32 magnitude = v < 0 ? (uint32)(-(sint64)v) : (uint32)v;
+		if (magnitude > peak)
+			peak = magnitude;
+		if (v > 32767)
+		{
+			v = 32767;
+			++clamped;
+		}
+		else if (v < -32768)
+		{
+			v = -32768;
+			++clamped;
+		}
+		return _swapEndianS16((sint16)v);
+	}
+
+	struct AXOutClampTally
+	{
+		bool tv;
+		uint32 clamped = 0;
+		uint32 peak = 0;
+		uint32 samples = 0;
+		~AXOutClampTally()
+		{
+			auto& d = g_axDiagnostics;
+			if (tv)
+			{
+				d.tvFrames.fetch_add(1, std::memory_order_relaxed);
+				d.tvSamples.fetch_add(samples, std::memory_order_relaxed);
+				if (clamped)
+					d.tvSamplesClamped.fetch_add(clamped, std::memory_order_relaxed);
+				uint32 prev = d.tvPeak.load(std::memory_order_relaxed);
+				while (peak > prev && !d.tvPeak.compare_exchange_weak(prev, peak, std::memory_order_relaxed))
+					;
+			}
+			else if (clamped)
+				d.drcSamplesClamped.fetch_add(clamped, std::memory_order_relaxed);
+		}
+	};
+
 	void AXOut_SubmitTVFrame(sint32 frameIndex)
 	{
 		sint32 numSamples = AIGetSamplesPerChannel(AX_DEV_TV);
+		AXOutClampTally tally{true};
+		tally.samples = (uint32)numSamples * (__AXMode[AX_DEV_TV] == AX_MODE_6CH ? 6u : (__AXMode[AX_DEV_TV] == AX_MODE_STEREO ? 2u : 1u));
+		uint32& clamped = tally.clamped;
+		uint32& peak = tally.peak;
 		if (__AXMode[AX_DEV_TV] == AX_MODE_6CH)
 		{
 			sint32* inputChannel0 = __AXTVBuffer48.GetPtr() + numSamples * 0;
@@ -280,14 +330,14 @@ namespace snd_core
 				Back Left - BL			4
 				Back Right - BR			5
 				*/
-				dmaOutputBuffer[0] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel0), -32768), 32767));
-				dmaOutputBuffer[1] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel1), -32768), 32767));
+				dmaOutputBuffer[0] = AXOut_ClampCounted(*inputChannel0, clamped, peak);
+				dmaOutputBuffer[1] = AXOut_ClampCounted(*inputChannel1, clamped, peak);
 
-				dmaOutputBuffer[4] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel2), -32768), 32767));
-				dmaOutputBuffer[5] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel3), -32768), 32767));
+				dmaOutputBuffer[4] = AXOut_ClampCounted(*inputChannel2, clamped, peak);
+				dmaOutputBuffer[5] = AXOut_ClampCounted(*inputChannel3, clamped, peak);
 
-				dmaOutputBuffer[2] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel4), -32768), 32767));
-				dmaOutputBuffer[3] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel5), -32768), 32767));
+				dmaOutputBuffer[2] = AXOut_ClampCounted(*inputChannel4, clamped, peak);
+				dmaOutputBuffer[3] = AXOut_ClampCounted(*inputChannel5, clamped, peak);
 				dmaOutputBuffer += 6;
 				// next sample
 				inputChannel0++;
@@ -306,8 +356,8 @@ namespace snd_core
 			sint16* dmaOutputBuffer = __AXTVDMABuffers[frameIndex];
 			for (sint32 i = 0; i < numSamples; i++)
 			{
-				dmaOutputBuffer[0] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel0), -32768), 32767));
-				dmaOutputBuffer[1] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel1), -32768), 32767));
+				dmaOutputBuffer[0] = AXOut_ClampCounted(*inputChannel0, clamped, peak);
+				dmaOutputBuffer[1] = AXOut_ClampCounted(*inputChannel1, clamped, peak);
 				dmaOutputBuffer += 2;
 				// next sample
 				inputChannel0++;
@@ -321,7 +371,7 @@ namespace snd_core
 			sint16* dmaOutputBuffer = __AXTVDMABuffers[frameIndex];
 			for (sint32 i = 0; i < numSamples; i++)
 			{
-				dmaOutputBuffer[0] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel0), -32768), 32767));
+				dmaOutputBuffer[0] = AXOut_ClampCounted(*inputChannel0, clamped, peak);
 				dmaOutputBuffer++;
 				// next sample
 				inputChannel0++;
@@ -385,6 +435,9 @@ namespace snd_core
 	void AXOut_SubmitDRCFrame(sint32 frameIndex)
 	{
 		sint32 numSamples = AIGetSamplesPerChannel(AX_DEV_DRC);
+		AXOutClampTally tally{false};
+		uint32& clamped = tally.clamped;
+		uint32& peak = tally.peak;
 		if (__AXMode[AX_DEV_DRC] == AX_MODE_6CH)
 		{
 			sint32* inputChannel0 = __AXDRCBuffer48.GetPtr() + numSamples * 0;
@@ -394,8 +447,8 @@ namespace snd_core
 			sint16* dmaOutputBuffer = AIGetCurrentDMABuffer(AX_DEV_DRC);
 			for (sint32 i = 0; i < numSamples; i++)
 			{
-				dmaOutputBuffer[0] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel0), -32768), 32767));
-				dmaOutputBuffer[1] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel1), -32768), 32767));
+				dmaOutputBuffer[0] = AXOut_ClampCounted(*inputChannel0, clamped, peak);
+				dmaOutputBuffer[1] = AXOut_ClampCounted(*inputChannel1, clamped, peak);
 
 				dmaOutputBuffer[4] = 0;
 				dmaOutputBuffer[5] = 0;
@@ -419,8 +472,8 @@ namespace snd_core
 			sint16* dmaOutputBuffer = __AXDRCDMABuffers[frameIndex];
 			for (sint32 i = 0; i < numSamples; i++)
 			{
-				dmaOutputBuffer[0] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel0), -32768), 32767));
-				dmaOutputBuffer[1] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel1), -32768), 32767));
+				dmaOutputBuffer[0] = AXOut_ClampCounted(*inputChannel0, clamped, peak);
+				dmaOutputBuffer[1] = AXOut_ClampCounted(*inputChannel1, clamped, peak);
 				dmaOutputBuffer += 2;
 				// next sample
 				inputChannel0++;
@@ -437,7 +490,7 @@ namespace snd_core
 			for (sint32 i = 0; i < numSamples; i++)
 			{
 				// write mono input as stereo output
-				dmaOutputBuffer[1] = dmaOutputBuffer[0] = _swapEndianS16((sint16)std::min(std::max(_swapEndianS32(*inputChannel0), -32768), 32767));
+				dmaOutputBuffer[1] = dmaOutputBuffer[0] = AXOut_ClampCounted(*inputChannel0, clamped, peak);
 				dmaOutputBuffer += 2;
 				// next sample
 				inputChannel0++;
@@ -527,6 +580,7 @@ namespace snd_core
 							   &mirror.padBlocksSkipped, &mirror.padBlocksPlayed })
 			counter->store(0);
 		mirror.lastCorrelationMilli.store(0);
+		AXDiagnostics_Reset();
 	}
 
 	void AXOut_updateDevicePlayState(bool isPlaying)

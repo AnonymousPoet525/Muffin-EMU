@@ -30,6 +30,15 @@ namespace PerfTelemetry
 		std::atomic<uint32_t> mtlCommandBuffers{0};
 		std::atomic<uint32_t> tvPresents{0};
 		std::atomic<uint32_t> padPresents{0};
+		// emulated vsyncs signalled (60 per second when the GPU thread keeps time)
+		std::atomic<uint32_t> vsyncs{0};
+		// TV frame pacing, measured between presents: sum and count of the intervals, the longest one, and the
+		// intervals over 50 ms (a visible hitch even for a 30 fps title). The sampler takes the max with exchange(0).
+		std::atomic<uint64_t> frameIntervalSumUs{0};
+		std::atomic<uint32_t> frameIntervals{0};
+		std::atomic<uint32_t> frameIntervalMaxUs{0};
+		std::atomic<uint32_t> frameSpikes{0};
+		std::atomic<uint64_t> lastTvPresentNs{0};
 
 		// compiles; the ns counters are wall time on the compiling thread
 		std::atomic<uint32_t> shaderCompiles{0};

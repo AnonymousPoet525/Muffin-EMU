@@ -1,4 +1,5 @@
 #include "fsa_types.h"
+#include <atomic>
 #include "iosu_fsa.h"
 #include "Cafe/IOSU/kernel/iosu_kernel.h"
 #include "Cafe/Filesystem/fsc.h"
@@ -17,6 +18,12 @@ namespace iosu
 {
 	namespace fsa
 	{
+		// activity counters for the hang report (IOSHangReport.cpp): a title that is loading keeps reading files
+		std::atomic<uint64> g_fsaReadBytes{0};
+		std::atomic<uint64> g_fsaReads{0};
+		std::atomic<uint64> g_fsaOpens{0};
+		std::atomic<uint64> g_fsaOpenFailures{0};
+
 		IOSMsgQueueId sFSAIoMsgQueue;
 		SysAllocator<iosu::kernel::IOSMessage, 352> _m_sFSAIoMsgQueueMsgBuffer;
 		std::thread sFSAIoThread;
@@ -499,6 +506,8 @@ namespace iosu
 				fsc_setFileSeek(fscFile, filePos);
 			// todo: File permissions
 			uint32 bytesSuccessfullyRead = fsc_readFile(fscFile, destPtr, bytesToRead);
+			g_fsaReadBytes.fetch_add(bytesSuccessfullyRead, std::memory_order_relaxed);
+			g_fsaReads.fetch_add(1, std::memory_order_relaxed);
 			if (transferElementSize == 0)
 				return FSA_RESULT::OK;
 
@@ -559,6 +568,9 @@ namespace iosu
 		{
 			sint32 fileHandle = 0;
 			FSA_RESULT fsaResult = __FSAOpenFile(client, (char*)shimBuffer->request.cmdOpenFile.path, (char*)shimBuffer->request.cmdOpenFile.mode, &fileHandle);
+			g_fsaOpens.fetch_add(1, std::memory_order_relaxed);
+			if (fsaResult != FSA_RESULT::OK)
+				g_fsaOpenFailures.fetch_add(1, std::memory_order_relaxed);
 			shimBuffer->response.cmdOpenFile.fileHandleOutput = fileHandle;
 			return fsaResult;
 		}

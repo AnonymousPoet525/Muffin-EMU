@@ -1,4 +1,4 @@
-// MuffinEMU — code by the MuffinEMU Development Team.
+// MuffinEMU â€” code by the MuffinEMU Development Team.
 // Copyright (c) 2026 MuffinEMU Development Team.
 // SPDX-License-Identifier: MPL-2.0
 //
@@ -8,6 +8,7 @@
 // restart, switching titles, long runs), not CoreAudio itself, which only the iPhone can test.
 #include "audio/AudioMixCore.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -533,6 +534,79 @@ static void TestMirroredPadSkippedAtOutput()
 	CHECK(skipped.Stats().limitedFrames.load() == 0, "the TV mix alone should never need limiting");
 }
 
+// The stream starvation detector snd_core runs on looping voices (LoopPassTracker): a game that keeps refilling its
+// ring buffer is never flagged, one whose mixer falls behind is, and an ordinary looped sound effect (a buffer that
+// never changes) is never counted at all.
+static void TestLoopPassTracker()
+{
+	using namespace muffin_audio;
+	const size_t half = 4096;
+	std::vector<uint8_t> buf(half);
+	auto fill = [&](uint32_t seed) {
+		for (size_t i = 0; i < half; i++)
+			buf[i] = (uint8_t)((i * 31 + seed * 7919) >> 3) | 1;
+	};
+
+	// healthy stream: new samples every pass
+	LoopPassTracker healthy;
+	uint32_t counted = 0, stale = 0;
+	for (uint32_t pass = 0; pass < 50; pass++)
+	{
+		fill(pass);
+		const auto r = healthy.OnWrap(buf.data(), half);
+		counted += r.counted;
+		stale += r.stale;
+	}
+	CHECK(healthy.IsStreaming(), "a rewritten ring buffer is recognised as a stream");
+	CHECK(counted == 49 && stale == 0, "healthy stream: %u passes counted, %u stale (want 49, 0)", counted, stale);
+
+	// starved stream: every third pass the game did not refill in time
+	LoopPassTracker starved;
+	counted = stale = 0;
+	uint32_t seed = 0;
+	for (uint32_t pass = 0; pass < 60; pass++)
+	{
+		if (pass % 3 != 2)
+			++seed;
+		fill(seed);
+		const auto r = starved.OnWrap(buf.data(), half);
+		counted += r.counted;
+		stale += r.stale;
+	}
+	CHECK(stale == 20, "starved stream: %u of %u passes flagged as replays (want 20)", stale, counted);
+
+	// partly refilled: the game rewrote only the first two of eight segments before the wrap
+	LoopPassTracker partial;
+	fill(1);
+	partial.OnWrap(buf.data(), half);
+	fill(2);
+	partial.OnWrap(buf.data(), half);
+	std::vector<uint8_t> next = buf;
+	fill(3);
+	std::copy(buf.begin(), buf.begin() + half / 4, next.begin());
+	const auto rp = partial.OnWrap(next.data(), half);
+	CHECK(rp.counted && rp.stale, "a pass with 6 of 8 segments not refilled is a replay");
+
+	// looped sound effect: identical every pass, never a stream, never counted
+	LoopPassTracker sfx;
+	fill(7);
+	bool anyCounted = false;
+	for (int pass = 0; pass < 20; pass++)
+		anyCounted = anyCounted || sfx.OnWrap(buf.data(), half).counted;
+	CHECK(!sfx.IsStreaming() && !anyCounted, "an unchanging looped sample is not treated as a stream");
+
+	// silence in a stream is not a replay (a quiet moment, not starvation)
+	LoopPassTracker quiet;
+	fill(1);
+	quiet.OnWrap(buf.data(), half);
+	fill(2);
+	quiet.OnWrap(buf.data(), half);
+	std::vector<uint8_t> zeros(half, 0);
+	quiet.OnWrap(zeros.data(), half);
+	const auto rq = quiet.OnWrap(zeros.data(), half);
+	CHECK(!rq.counted, "silent passes are not counted");
+}
+
 int main()
 {
 	TestMirrorDetection();
@@ -549,6 +623,7 @@ int main()
 	TestSurroundDownmix();
 	TestDcBlockAndReport();
 	TestOverrunCounted();
+	TestLoopPassTracker();
 	std::printf("\n%d checks, %d failed\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;
 }

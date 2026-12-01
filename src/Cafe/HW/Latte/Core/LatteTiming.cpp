@@ -6,6 +6,7 @@
 #include "util/highresolutiontimer/HighResolutionTimer.h"
 #include "config/CemuConfig.h"
 #include "Cafe/CafeSystem.h"
+#include "Cafe/HW/Latte/Core/PerfTelemetry.h"
 
 sint32 s_customVsyncFrequency = -1;
 HRTick s_lastHostVsync = 0;
@@ -93,6 +94,7 @@ void LatteTiming_signalVsync()
 	if (!LatteGPUState.gx2InitCalled)
 		return;
 	s_vsyncIntervalCounter++;
+	PerfTelemetry::Get().vsyncs.fetch_add(1, std::memory_order_relaxed);
 	uint32 swapInterval = 1;
 	if (LatteGPUState.sharedArea)
 		swapInterval = LatteGPUState.sharedArea->swapInterval;

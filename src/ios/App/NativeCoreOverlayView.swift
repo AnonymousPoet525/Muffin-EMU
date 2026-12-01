@@ -78,6 +78,9 @@ private struct NativeOverlaySnapshot: Equatable {
         let fps = Int(cemu_bridge_get_fps().rounded())
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled ? " · Low Power Mode" : ""
         var lines = ["Game \(fps) FPS · heat \(heat)\(lowPower)"]
+        // the 5-second window the log line is built from: frame pacing, CPU/GPU load, compiles, texture loading
+        let perf = String(cString: cemu_bridge_perf_line())
+        if !perf.isEmpty { lines.append(perf) }
         lines += String(cString: cemu_bridge_memory_report_text()).split(separator: "\n").map(String.init)
         lines += String(cString: cemu_bridge_audio_diagnostics_text()).split(separator: "\n").map(String.init)
         return lines
