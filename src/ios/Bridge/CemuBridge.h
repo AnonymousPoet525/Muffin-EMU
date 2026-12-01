@@ -958,6 +958,12 @@ void cemu_bridge_write_hang_report(const char* reason);
 bool cemu_bridge_set_memory_profile(int profile);
 int cemu_bridge_memory_profile(void);
 
+/// Settings > CPU > Compact recompiler memory (experimental). On iOS 18 and earlier the recompiler maps every translated
+/// function on its own 16 KB pages (W^X); on, it uses the dual-mapped code arena iOS 26 uses, which packs functions
+/// together. Read once, when the recompiler starts (the first game after MuffinEMU opens). If the arena cannot be set
+/// up on this device the game runs on the interpreter, so turning it off again restores the old behaviour.
+void cemu_bridge_set_compact_jit(bool enabled);
+
 /// Whether a title's request to open the GamePad microphone (MICInit, mic.cpp) is honoured.
 /// Gates mic_isConnected() before anything else about the mic - off means a title's MICInit
 /// call fails with NOT_CONNECTED and IOSAudioInputAPI is never even constructed, the same way

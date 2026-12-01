@@ -1,3 +1,4 @@
+#include <atomic>
 #include "BackendAArch64.h"
 
 #pragma push_macro("CSIZE")
@@ -63,6 +64,18 @@ static const GPReg LR{TEMP_GPR_2_ID};
 static const FPReg TEMP_FPR{TEMP_FPR_ID};
 
 static const util::Cpu s_cpu;
+
+// Pages mapped for translated code outside the arena, and the code they hold (cumulative while the process runs).
+std::atomic<uint64_t> g_jitMappedBytes{0};
+std::atomic<uint64_t> g_jitCodeBytes{0};
+std::atomic<uint64_t> g_jitMappedFunctions{0};
+
+void PPCRecompiler_getMappedCodeStats(uint64_t& mappedBytes, uint64_t& codeBytes, uint64_t& functions)
+{
+	mappedBytes = g_jitMappedBytes.load(std::memory_order_relaxed);
+	codeBytes = g_jitCodeBytes.load(std::memory_order_relaxed);
+	functions = g_jitMappedFunctions.load(std::memory_order_relaxed);
+}
 
 class AArch64Allocator : public Allocator
 {
@@ -171,6 +184,14 @@ class AArch64Allocator : public Allocator
         }
 #endif
         PPCRecompiler_flushInstructionCache(region.rxAlias, size);
+        if (!m_useArena)
+        {
+            // W^X and per-function dual mappings take whole pages (16 KB on iOS) for every translated function, however
+            // small: counted so the memory report can show what that costs (see PPCRecompiler_getMappedCodeStats).
+            g_jitMappedBytes.fetch_add(region.size, std::memory_order_relaxed);
+            g_jitCodeBytes.fetch_add(size, std::memory_order_relaxed);
+            g_jitMappedFunctions.fetch_add(1, std::memory_order_relaxed);
+        }
         return region;
     }
 

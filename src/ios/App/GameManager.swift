@@ -1636,6 +1636,7 @@ class GameManager: ObservableObject {
             // GamePad off, both stereo, both at 50.
             AudioSettings.applyToBridge()
             MemoryProfileSetting.applyToBridge() // before boot: budgets are sized per launch
+            CompactJitSetting.applyToBridge() // read by the recompiler when it starts (the first game after launch)
             // Mic input, same "sync from UserDefaults before boot" reason - mic.cpp only
             // reads microphone_enabled/input_volume the moment a title calls MICInit, which
             // can happen any time after boot, not just here, so this is what makes a change

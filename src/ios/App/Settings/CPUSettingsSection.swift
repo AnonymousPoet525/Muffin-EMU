@@ -17,6 +17,7 @@ struct CPUSettingsSection: View {
     @AppStorage(HeatDisplayMode.storageKey) private var heatDisplayMode = HeatDisplayMode.word.rawValue
     @AppStorage(SettingsMode.storageKey) private var settingsModeRaw = SettingsMode.defaultValue.rawValue
     @AppStorage(MemoryProfileSetting.storageKey) private var memoryProfileRaw = MemoryProfileSetting.defaultValue.rawValue
+    @AppStorage(CompactJitSetting.storageKey) private var compactJit = CompactJitSetting.defaultValue
 
     @State private var coreWarning: CoreMode?
 
@@ -198,6 +199,19 @@ struct CPUSettingsSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            // Compact recompiler memory: the dual-mapped code arena on iOS 18 and earlier (CemuBridge.h).
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: $compactJit) {
+                    Text("Compact recompiler memory (experimental)")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                }
+                .tint(MuffinTheme.accentText)
+                Text(CompactJitSetting.summary)
+                    .font(.system(size: 12))
+                    .foregroundColor(MuffinTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             // Memory headroom. If the JIT's memory reservation fails, the recompiler is switched
             // off and the interpreter runs, so the arena size shows whether the memory
             // entitlements were honoured on this device.
@@ -324,5 +338,18 @@ enum MemoryProfileSetting: Int, CaseIterable, Identifiable {
     static func applyToBridge() {
         let raw = UserDefaults.standard.object(forKey: storageKey) as? Int ?? defaultValue.rawValue
         _ = cemu_bridge_set_memory_profile(Int32(clamping: raw))
+    }
+}
+/// Settings > CPU > Compact recompiler memory (experimental). On iOS 18 and earlier the recompiler gives every translated
+/// function its own 16 KB pages, which on a big game (Disney Infinity: tens of thousands of functions) can take several
+/// hundred MB for far less code. On, it uses the packed code arena iOS 26 uses. Read when the recompiler starts.
+enum CompactJitSetting {
+    static let storageKey = "muffin.jit.compact"
+    static let defaultValue = false
+
+    static let summary = "Packs the recompiled game code together instead of giving every piece its own 16 KB of memory. Can save hundreds of MB in big games. Takes effect the next time MuffinEMU is opened. If games become very slow, your JIT setup does not support it: turn it off again."
+
+    static func applyToBridge() {
+        cemu_bridge_set_compact_jit(UserDefaults.standard.object(forKey: storageKey) as? Bool ?? defaultValue)
     }
 }

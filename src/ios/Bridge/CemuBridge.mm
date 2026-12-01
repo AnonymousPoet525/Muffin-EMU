@@ -803,6 +803,7 @@ bool cemu_bridge_memory_status(unsigned long long* availableBytes, unsigned long
     return avail != 0 || foot != 0;
 }
 
+void PPCRecompiler_getMappedCodeStats(uint64_t& mappedBytes, uint64_t& codeBytes, uint64_t& functions); // BackendAArch64.cpp
 const char* cemu_bridge_memory_report_text(void) {
     static thread_local std::string text;
     unsigned long long avail = 0, foot = 0;
@@ -820,6 +821,17 @@ const char* cemu_bridge_memory_report_text(void) {
                  (unsigned)w.memBufferCacheMB.load(), (unsigned)w.memStagingMB.load(), (unsigned)w.memReadbackMB.load(),
                  (unsigned)w.texturesEvicted.load());
         text += line;
+    }
+    {
+        // Translated code outside the arena (W^X on iOS 18 and earlier): whole 16 KB pages per function.
+        uint64_t mapped = 0, code = 0, functions = 0;
+        PPCRecompiler_getMappedCodeStats(mapped, code, functions);
+        if (functions)
+        {
+            snprintf(line, sizeof(line), "\nJIT code pages: %llu MB mapped for %llu MB of code in %llu functions",
+                     (unsigned long long)(mapped >> 20), (unsigned long long)(code >> 20), (unsigned long long)functions);
+            text += line;
+        }
     }
     const uint64_t arena = (uint64_t)PPCRecompiler_getJitArenaSize();
     if (arena)
@@ -3016,6 +3028,15 @@ bool cemu_bridge_set_memory_profile(int profile) {
 
 int cemu_bridge_memory_profile(void) {
     return (int)DeviceCaps::GetMemoryProfile();
+}
+
+// Settings > CPU > Compact recompiler memory. PPCRecompiler reads DUAL_MAPPED_JIT once, when it starts. Only ever set
+// here, never cleared, so a value a JIT enabler passes at launch is left alone when the setting is off.
+void cemu_bridge_set_compact_jit(bool enabled) {
+    if (!enabled)
+        return;
+    setenv("DUAL_MAPPED_JIT", "1", 1);
+    cemuLog_log(LogType::Force, "Compact recompiler memory: on (dual-mapped code arena; takes effect when the recompiler starts)");
 }
 
 void IOSHangReport_Write(const char* reason); // Core/IOSHangReport.cpp
