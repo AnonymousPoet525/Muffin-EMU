@@ -2,6 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Game Mode (iOS 18 and later): iOS gives the foreground game priority on the CPU and GPU and lowers Bluetooth
+	     latency for controllers and AirPods. The app has to say it is a game: the games category, plus the opt-in key
+	     for iOS 18 (GCSupportsGameMode) and for iOS 26 and later (LSSupportsGameMode). iOS still decides at run time
+	     whether to switch Game Mode on (full screen, in the foreground). -->
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.games</string>
+	<key>GCSupportsGameMode</key>
+	<true/>
+	<key>LSSupportsGameMode</key>
+	<true/>
 	<!-- Moved here from project.yml's INFOPLIST_KEY_UIFileSharingEnabled: that flat
 	     build-setting merged correctly for LSSupportsOpeningDocumentsInPlace but
 	     silently dropped UIFileSharingEnabled from the actual shipped Info.plist
