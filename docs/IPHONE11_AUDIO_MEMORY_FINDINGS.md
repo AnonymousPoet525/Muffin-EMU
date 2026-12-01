@@ -488,3 +488,17 @@ Cemu's GDB stub, which records every guest thread's position and call stack duri
 
 The test packs live only in the tester's Cemu folder, with copies and a manifest under
 `Muffin-Emu-Testing/Patched/graphicPacks/`. The game files were not modified.
+
+**Result with the v49 update (title 0005000E10132900, US, product WUP-U-ADSE).** The same game file, with the tester's
+v49 update installed in desktop Cemu 2.6 and no test packs applied (they match only the v1 executable):
+
+- The game logs in to its game server, fails ("AcquireNexServiceTokenResult a071fe80", "DataStore ERROR"), logs out
+  and continues. The UpdateGameMode loop no longer occurs.
+- After Start it loads normally: 500+ files, including the Toy Box hub intro, scripts, UI and GamePad interface. It
+  reaches the Toy Box intro with Aladdin narrating.
+- **The loading stall is the v1 executable's behaviour offline. The v49 update is required.**
+- The picture is black while the narration plays. This is the auto-exposure readback problem described in
+  cemu-project/Cemu PR 2007: a 1x8 R32F brightness value is never copied back, so the game multiplies the scene by
+  zero. Cemu 2.6 does not have that fix and it is not merged upstream. MuffinEMU has it (LatteTexture.cpp, narrowed
+  port), so the iPhone with v49 installed is the place to verify it.
+- An EUR v49 update (0005000E10136F00, WUP-U-ADSP) does not apply to the US game.
