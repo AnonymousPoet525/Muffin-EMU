@@ -13,6 +13,7 @@
 // bridge boundary" convention IOSTitleLaunch.cpp uses for CemuBridgeStatus, so this file
 // never has to include the Objective-C-compatible bridge header.
 #include "Cafe/OS/libs/nsyshid/Skylander.h"
+#include "Cafe/OS/libs/nsyshid/SkylanderFigure.h"
 #include "Cafe/OS/libs/nsyshid/Infinity.h"
 #include "Cafe/OS/libs/nsyshid/Dimensions.h"
 
@@ -20,9 +21,12 @@
 
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -151,6 +155,100 @@ std::string IOSEmulatedDevices_Clear(int device, int slot)
 	return {};
 }
 
+namespace
+{
+namespace sky = nsyshid::skyfigure;
+
+// Timestamped backups kept per figure, on top of the permanent "original" copy.
+constexpr size_t kSkylanderBackupsToKeep = 10;
+
+bool ReadWholeFile(const fs::path& path, std::vector<uint8_t>& out)
+{
+	std::ifstream in(path, std::ios::binary);
+	if (!in)
+		return false;
+	out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	return !in.bad();
+}
+
+// Cemu's table only lists base variants for many figures, while real dumps carry the
+// release-year bits in the variant. Fall back to the base entry, then to the kind.
+std::string SkylanderDisplayName(uint16 id, uint16 variant)
+{
+	const auto list = nsyshid::SkylanderUSB::GetListSkylanders();
+	if (auto it = list.find({id, variant}); it != list.end())
+		return it->second;
+	if (auto it = list.find({id, 0}); it != list.end())
+		return it->second;
+	switch (sky::ClassifyKind(id))
+	{
+	case sky::Kind::CreationCrystal: return fmt::format("Creation Crystal #{}", id);
+	case sky::Kind::Sensei: return fmt::format("Sensei #{}", id);
+	default: return fmt::format("Unknown figure #{} (variant {:04X})", id, variant);
+	}
+}
+
+std::string Sanitize(std::string s)
+{
+	for (char& c : s)
+		if (c == '\n' || c == '\r' || c == '\x1E' || c == '\x1F')
+			c = ' ';
+	return s;
+}
+
+const char* ChecksumKey(sky::ChecksumState s)
+{
+	switch (s)
+	{
+	case sky::ChecksumState::Valid: return "ok";
+	case sky::ChecksumState::Invalid: return "bad";
+	case sky::ChecksumState::NotChecked: return "unchecked";
+	default: return "empty";
+	}
+}
+
+int SkylanderSlotHolding(const fs::path& path)
+{
+	for (size_t i = 0; i < s_skylanderSlots.size(); i++)
+		if (!s_skylanderSlots[i].path.empty() && s_skylanderSlots[i].path == path)
+			return (int)i;
+	return -1;
+}
+
+std::string LoadSkylanderFigure(int slot, const fs::path& filePath)
+{
+	// Finish or discard a save that was cut short by a crash last session.
+	sky::RecoverInterruptedWrite(filePath);
+
+	std::vector<uint8_t> bytes;
+	if (!ReadWholeFile(filePath, bytes))
+		return "Unable to open the figure file.";
+	std::vector<std::string> warnings; // surfaced by cemu_bridge_skylander_inspect
+	if (std::string error = sky::ValidateForLoad(bytes, &warnings); !error.empty())
+		return error;
+
+	// Back up before the game gets a chance to write to it. Refuse to load rather than
+	// let the game modify a figure we could not back up.
+	std::string backupError;
+	sky::BackupFigure(filePath, "before play", kSkylanderBackupsToKeep, &backupError);
+	if (!backupError.empty())
+		return "The figure was not loaded because it could not be backed up first: " + backupError;
+
+	IOSEmulatedDevices_Clear(kSkylanders, slot);
+	std::array<uint8, nsyshid::SKY_FIGURE_SIZE> data{};
+	std::copy_n(bytes.begin(), data.size(), data.begin());
+	const uint8 portalSlot = nsyshid::g_skyportal.LoadSkylander(data.data(), nullptr, filePath);
+	if (portalSlot == 0xFF)
+		return "The Skylanders portal has no free slots.";
+
+	auto& current = s_skylanderSlots[slot];
+	current.portalSlot = portalSlot;
+	current.name = SkylanderDisplayName(uint16(data[0x11]) << 8 | data[0x10], uint16(data[0x1D]) << 8 | data[0x1C]);
+	current.path = filePath;
+	return {};
+}
+} // namespace
+
 std::string IOSEmulatedDevices_Load(int device, int slot, const char* path)
 {
 	if (!ValidSlot(device, slot))
@@ -173,6 +271,9 @@ std::string IOSEmulatedDevices_Load(int device, int slot, const char* path)
 		}
 	}
 
+	if (device == kSkylanders)
+		return LoadSkylanderFigure(slot, filePath);
+
 	std::unique_ptr<FileStream> file(FileStream::openFile2(filePath, true));
 	if (!file)
 		return "Unable to open the figure file for reading and writing.";
@@ -189,16 +290,6 @@ std::string IOSEmulatedDevices_Load(int device, int slot, const char* path)
 	auto& current = SlotsFor(device)[slot];
 	switch (device)
 	{
-	case kSkylanders:
-	{
-		const uint8 portalSlot = nsyshid::g_skyportal.LoadSkylander(data.data(), std::move(file));
-		if (portalSlot == 0xFF)
-			return "The Skylanders portal has no free slots.";
-		current.portalSlot = portalSlot;
-		current.name = nsyshid::g_skyportal.FindSkylander(
-			uint16(data[0x11]) << 8 | data[0x10], uint16(data[0x1D]) << 8 | data[0x1C]);
-		break;
-	}
 	case kInfinity:
 	{
 		std::array<uint8, nsyshid::INF_FIGURE_SIZE> figureData;
@@ -231,10 +322,22 @@ std::string IOSEmulatedDevices_Create(int device, uint32_t figureId, uint16_t va
 	switch (device)
 	{
 	case kSkylanders:
+	{
 		if (figureId > UINT16_MAX)
 			return "Skylander IDs must be between 0 and 65535.";
-		created = nsyshid::g_skyportal.CreateSkylander(filePath, (uint16)figureId, variant);
+		// Same layout CreateSkylander writes (tested in tests/skylanders), but written
+		// atomically and with a UID that is never all zero.
+		std::random_device rd;
+		uint32 uid = 0;
+		while (uid == 0)
+			uid = (uint32(rd()) & 0xFFFF) << 16 | (uint32(rd()) & 0xFFFF);
+		const auto blank = nsyshid::skyfigure::MakeBlank((uint16)figureId, variant, uid);
+		std::string error;
+		created = nsyshid::skyfigure::AtomicWrite(filePath, blank.data(), blank.size(), &error);
+		if (!created)
+			return "Unable to create the figure file: " + error;
 		break;
+	}
 	case kInfinity:
 		// Infinity figures don't take a caller-chosen variant - CreateFigure wants the
 		// figure's own series byte, looked up from the same table the picker used.
@@ -263,5 +366,118 @@ std::string IOSEmulatedDevices_MoveDimensions(int fromSlot, int toSlot)
 		return "Unable to move the figure.";
 	s_dimensionsSlots[toSlot] = std::move(s_dimensionsSlots[fromSlot]);
 	s_dimensionsSlots[fromSlot] = {};
+	return {};
+}
+
+// ----- Skylanders library / portal manager (CemuBridge.h: cemu_bridge_skylander_*) -----
+
+std::string IOSSkylanders_Inspect(const char* path)
+{
+	std::ostringstream out;
+	const fs::path filePath(path ? path : "");
+	std::vector<uint8_t> bytes;
+	if (!ReadWholeFile(filePath, bytes))
+	{
+		out << "ok=0\nerror=Unable to read the file.\n";
+		return out.str();
+	}
+	std::vector<std::string> warnings;
+	if (std::string error = sky::ValidateForLoad(bytes, &warnings); !error.empty())
+	{
+		out << "ok=0\nerror=" << Sanitize(error) << '\n';
+		return out.str();
+	}
+	sky::FigureData figure{};
+	std::copy_n(bytes.begin(), figure.size(), figure.begin());
+	const sky::Report r = sky::Inspect(figure);
+	const auto& h = r.header;
+
+	out << "ok=1\n";
+	out << "id=" << h.figureId << '\n';
+	out << "variant=" << h.variant << '\n';
+	out << "name=" << Sanitize(SkylanderDisplayName(h.figureId, h.variant)) << '\n';
+	out << "kind=" << sky::KindKey(r.kind) << '\n';
+	out << "kindName=" << sky::KindName(r.kind) << '\n';
+	out << "game=" << sky::GameKey(r.game) << '\n';
+	out << "gameName=" << sky::GameName(r.game) << '\n';
+	out << "element=" << sky::ElementName(r.element) << '\n';
+	out << "uid=" << fmt::format("{:08X}", h.uid) << '\n';
+	out << "headerCrc=" << (h.crcValid() ? 1 : 0) << '\n';
+	out << "lightCore=" << (h.isLightCore() ? 1 : 0) << '\n';
+	out << "yearCode=" << int(h.yearCode()) << '\n';
+	out << "blank=" << (r.blank() ? 1 : 0) << '\n';
+	out << "activeArea=" << r.activeArea << '\n';
+	for (int i = 0; i < 2; i++)
+	{
+		const auto& a = r.areas[i];
+		out << "area" << i << '=' << (a.used ? 1 : 0) << ',' << int(a.counter) << ',' << ChecksumKey(a.type1) << ','
+			<< ChecksumKey(a.type2) << ',' << ChecksumKey(a.type3) << '\n';
+	}
+	if (r.kind == sky::Kind::Trap)
+	{
+		out << "villainCount=" << int(r.villainCount) << '\n';
+		for (const auto& v : r.villains)
+		{
+			const char* name = sky::VillainName(v.id);
+			out << "villain=" << int(v.id) << '|' << (name ? name : fmt::format("Villain #{}", v.id)) << '|'
+				<< (v.evolved ? 1 : 0) << '\n';
+		}
+	}
+	if (r.swapPartner)
+		out << "partner=" << *r.swapPartner << '|' << Sanitize(SkylanderDisplayName(*r.swapPartner, h.variant)) << '\n';
+	for (const auto& w : warnings)
+		out << "warning=" << Sanitize(w) << '\n';
+	const int loadedIn = SkylanderSlotHolding(filePath);
+	out << "loadedSlot=" << loadedIn << '\n';
+	return out.str();
+}
+
+std::string IOSSkylanders_PortalStatus()
+{
+	std::ostringstream out;
+	for (size_t i = 0; i < s_skylanderSlots.size(); i++)
+	{
+		if (i != 0)
+			out << '\x1E';
+		const auto& s = s_skylanderSlots[i];
+		const bool loaded = !s.path.empty() && s.portalSlot != 0xFF;
+		const auto info = loaded ? nsyshid::g_skyportal.GetSlotInfo(s.portalSlot) : nsyshid::SkylanderUSB::SlotInfo{};
+		out << (loaded ? int(s.portalSlot) : -1) << '\x1F' << (info.present ? 1 : 0) << '\x1F' << int(info.status) << '\x1F'
+			<< info.saveCount << '\x1F' << (info.saveFailed ? 1 : 0) << '\x1F' << Sanitize(_pathToUtf8(s.path)) << '\x1F'
+			<< Sanitize(s.name);
+	}
+	return out.str();
+}
+
+uint32_t IOSSkylanders_TrapLedColor()
+{
+	const auto leds = nsyshid::g_skyportal.GetLedColors();
+	return uint32_t(leds[2].red) << 16 | uint32_t(leds[2].green) << 8 | leds[2].blue;
+}
+
+std::string IOSSkylanders_Backup(const char* path, const char* reason)
+{
+	std::string error;
+	sky::BackupFigure(fs::path(path ? path : ""), reason ? reason : "manual", kSkylanderBackupsToKeep, &error);
+	return error;
+}
+
+std::string IOSSkylanders_Restore(const char* figurePath, const char* backupPath)
+{
+	const fs::path target(figurePath ? figurePath : "");
+	const fs::path source(backupPath ? backupPath : "");
+	if (SkylanderSlotHolding(target) >= 0)
+		return "Remove the figure from the portal before restoring a backup.";
+	std::vector<uint8_t> bytes;
+	if (!ReadWholeFile(source, bytes))
+		return "Unable to read the backup.";
+	if (std::string error = sky::ValidateForLoad(bytes, nullptr); !error.empty())
+		return "That backup is not a usable figure: " + error;
+	std::string error;
+	sky::BackupFigure(target, "before restore", kSkylanderBackupsToKeep, &error);
+	if (!error.empty())
+		return "Not restored, because the current figure could not be backed up first: " + error;
+	if (!sky::AtomicWrite(target, bytes.data(), bytes.size(), &error))
+		return "Restore failed: " + error;
 	return {};
 }

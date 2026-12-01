@@ -458,6 +458,41 @@ const char* cemu_bridge_usb_device_create(CemuBridgeUSBDevice device, uint32_t f
 /// a Dimensions figure, since only the toypad has a physical position to move between.
 const char* cemu_bridge_usb_device_move_dimensions(int fromSlot, int toSlot);
 
+// ----- Skylanders library and portal manager -----------------------------------------
+// Skylanders figures loaded with cemu_bridge_usb_device_load are backed up (Backups/ next
+// to the figure) before the game can write to them, and every write the game makes is
+// saved atomically (temp file + rename). See docs/SKYLANDERS.md.
+
+/// Reads and identifies a .sky figure file without loading it. Returns "key=value" lines
+/// (newline separated): ok, error, id, variant, name, kind (character, swapBottom,
+/// swapTop, mini, trap, item, adventure, vehicle, trophy, sensei, crystal, unknown),
+/// kindName, game (ssa, giants, swapforce, trapteam, superchargers, imaginators,
+/// unknown), gameName, element, uid, headerCrc, lightCore, yearCode, blank, activeArea,
+/// area0/area1 ("used,counter,type1,type2,type3" with ok/bad/empty/unchecked), and for
+/// traps villainCount plus one "villain=id|name|evolved" line per stored villain; for Swap
+/// Force halves "partner=id|name"; zero or more "warning=" lines; loadedSlot (UI slot
+/// holding this file, -1 if none). Thread-local storage, valid until the next call.
+const char* cemu_bridge_skylander_inspect(const char* path);
+
+/// One record per portal UI slot (same order as cemu_bridge_usb_device_slot_names),
+/// separated by 0x1E; fields separated by 0x1F: portal position (-1 if empty), present
+/// on the portal as the game sees it (1/0), raw portal status, number of game writes
+/// saved since the figure was placed, last save failed (1/0), file path, display name.
+/// Thread-local storage, valid until the next call.
+const char* cemu_bridge_skylander_portal_status(void);
+
+/// The colour the game last set on the portal's trap light (Trap Team), as 0xRRGGBB.
+uint32_t cemu_bridge_skylander_trap_led_color(void);
+
+/// Backs up the figure at `path` into its Backups folder. `reason` becomes part of the
+/// backup's file name. NULL on success (including "unchanged since the last backup"), a
+/// reason string on failure. Same lifetime as cemu_bridge_usb_device_load's result.
+const char* cemu_bridge_skylander_backup(const char* path, const char* reason);
+
+/// Replaces the figure at `figurePath` with the backup at `backupPath`, after backing up
+/// the current contents. Refuses while the figure is on the portal. NULL on success.
+const char* cemu_bridge_skylander_restore(const char* figurePath, const char* backupPath);
+
 /// Taps an amiibo on the emulated NFC reader: the core's nnNfp_touchNfcTagFromFile (desktop
 /// Cemu's "Load amiibo / NFC file"). `path` is a full NTAG215 dump (.bin/.nfc, 532 to 572
 /// bytes). NULL on success; otherwise a short reason to show the player: no game has started

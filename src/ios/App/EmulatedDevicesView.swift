@@ -148,6 +148,19 @@ struct EmulatedDevicesView: View {
                 MuffinTheme.backgroundGradient.ignoresSafeArea()
 
                 List {
+                    if device == .skylanders {
+                        Section {
+                            NavigationLink {
+                                SkylandersLibraryView()
+                            } label: {
+                                Label("Skylanders Library & Portal", systemImage: "square.stack.3d.up")
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            }
+                        } footer: {
+                            Text("Browse your figures, traps and Creation Crystals and place them on the portal. Backups and save status are there too.")
+                        }
+                    }
+
                     Section {
                         Picker("Device", selection: $device) {
                             ForEach(EmulatedDevice.allCases) { device in
@@ -312,7 +325,23 @@ private struct EmulatedDeviceSlotsSection: View {
             switch result {
             case .success(let urls):
                 guard let source = urls.first else { return }
-                guard let file = EmulatedFigureStore.importFile(source, device: device) else {
+                let imported: URL?
+                if device == .skylanders {
+                    // Match by content, not file name: two different crystals or traps that
+                    // share a file name must never be mistaken for each other.
+                    let root = EmulatedFigureStore.directory(for: device).resolvingSymlinksInPath().path + "/"
+                    if source.resolvingSymlinksInPath().path.hasPrefix(root) {
+                        imported = source
+                    } else {
+                        switch SkylanderLibrary.importFigure(source) {
+                        case .imported(let url), .alreadyInLibrary(let url): imported = url
+                        case .rejected(let reason): errorMessage = reason; return
+                        }
+                    }
+                } else {
+                    imported = EmulatedFigureStore.importFile(source, device: device)
+                }
+                guard let file = imported else {
                     errorMessage = "Couldn't copy that file into Documents/Emulated Devices."
                     return
                 }

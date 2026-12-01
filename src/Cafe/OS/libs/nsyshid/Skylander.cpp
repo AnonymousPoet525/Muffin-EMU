@@ -1,4 +1,5 @@
 #include "Skylander.h"
+#include "SkylanderFigure.h"
 
 #include <random>
 
@@ -815,7 +816,7 @@ namespace nsyshid
 		}
 	}
 
-	uint8 SkylanderUSB::LoadSkylander(uint8* buf, std::unique_ptr<FileStream> file)
+	uint8 SkylanderUSB::LoadSkylander(uint8* buf, std::unique_ptr<FileStream> file, fs::path path)
 	{
 		std::lock_guard lock(m_skyMutex);
 
@@ -850,6 +851,9 @@ namespace nsyshid
 			auto& skylander = m_skylanders[foundSlot];
 			memcpy(skylander.data.data(), buf, skylander.data.size());
 			skylander.skyFile = std::move(file);
+			skylander.skyPath = std::move(path);
+			skylander.saveCount = 0;
+			skylander.saveFailed = false;
 			skylander.status = Skylander::ADDED;
 			skylander.queuedStatus.push(Skylander::ADDED);
 			skylander.queuedStatus.push(Skylander::READY);
@@ -870,6 +874,7 @@ namespace nsyshid
 			thesky.queuedStatus.push(0);
 			thesky.Save();
 			thesky.skyFile.reset();
+			thesky.skyPath.clear();
 			return true;
 		}
 
@@ -1022,10 +1027,53 @@ namespace nsyshid
 
 	void SkylanderUSB::Skylander::Save()
 	{
+		if (!skyPath.empty())
+		{
+			// Called under m_skyMutex on every 16-byte block the game writes. A 1 KiB temp
+			// write + rename per block is cheap, and it means the file on disk is always a
+			// complete figure: either before or after this block, never half of each. No
+			// fsync: an app crash or kill cannot lose page-cache data, and blocking the HID
+			// thread on flash writes would stall the game's portal polling.
+			std::string error;
+			if (skyfigure::AtomicWrite(skyPath, data.data(), data.size(), &error))
+			{
+				saveCount++;
+				saveFailed = false;
+			}
+			else
+			{
+				if (!saveFailed)
+					cemuLog_log(LogType::Force, "Skylander portal: saving {} failed: {}", _pathToUtf8(skyPath), error);
+				saveFailed = true;
+			}
+			return;
+		}
+
 		if (!skyFile)
 			return;
 
 		skyFile->SetPosition(0);
 		skyFile->writeData(data.data(), data.size());
+		saveCount++;
+	}
+
+	SkylanderUSB::SlotInfo SkylanderUSB::GetSlotInfo(uint8 skyNum)
+	{
+		std::lock_guard lock(m_skyMutex);
+		SlotInfo info;
+		if (skyNum >= MAX_SKYLANDERS)
+			return info;
+		const auto& s = m_skylanders[skyNum];
+		info.status = s.status;
+		info.present = (s.status & 1) != 0;
+		info.saveCount = s.saveCount;
+		info.saveFailed = s.saveFailed;
+		return info;
+	}
+
+	std::array<SkylanderUSB::SkylanderLEDColor, 3> SkylanderUSB::GetLedColors()
+	{
+		std::lock_guard lock(m_skyMutex);
+		return {m_colorRight, m_colorLeft, m_colorTrap};
 	}
 } // namespace nsyshid

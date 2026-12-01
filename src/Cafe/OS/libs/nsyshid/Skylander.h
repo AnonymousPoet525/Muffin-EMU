@@ -52,10 +52,15 @@ namespace nsyshid
 		struct Skylander final
 		{
 			std::unique_ptr<FileStream> skyFile;
+			// When set, saves go through skyfigure::AtomicWrite (temp file + rename) instead
+			// of rewriting skyFile in place, so a crash mid-save cannot corrupt the figure.
+			fs::path skyPath;
 			uint8 status = 0;
 			std::queue<uint8> queuedStatus;
 			std::array<uint8, SKY_FIGURE_SIZE> data{};
 			uint32 lastId = 0;
+			uint32 saveCount = 0;   // block writes the game made that reached disk since load
+			bool saveFailed = false; // the most recent write could not be saved
 			void Save();
 
 			enum : uint8
@@ -85,8 +90,19 @@ namespace nsyshid
 		void WriteBlock(uint8 skyNum, uint8 block, const uint8* toWriteBuf,
 						uint8* replyBuf);
 
-		uint8 LoadSkylander(uint8* buf, std::unique_ptr<FileStream> file);
+		uint8 LoadSkylander(uint8* buf, std::unique_ptr<FileStream> file, fs::path path = {});
 		bool RemoveSkylander(uint8 skyNum);
+
+		struct SlotInfo
+		{
+			bool present = false; // on the portal as far as the game is concerned
+			uint8 status = 0;
+			uint32 saveCount = 0;
+			bool saveFailed = false;
+		};
+		SlotInfo GetSlotInfo(uint8 skyNum);
+		// Right, left and trap LED colours most recently set by the game.
+		std::array<SkylanderLEDColor, 3> GetLedColors();
 		bool CreateSkylander(fs::path pathName, uint16 skyId, uint16 skyVar);
 		uint16 SkylanderCRC16(uint16 initValue, const uint8* buffer, uint32 size);
 		static std::map<const std::pair<const uint16, const uint16>, const char*> GetListSkylanders();

@@ -153,6 +153,11 @@ std::string IOSEmulatedDevices_Load(int device, int slot, const char* path);
 std::string IOSEmulatedDevices_Clear(int device, int slot);
 std::string IOSEmulatedDevices_Create(int device, uint32_t figureId, uint16_t variant, const char* path);
 std::string IOSEmulatedDevices_MoveDimensions(int fromSlot, int toSlot);
+std::string IOSSkylanders_Inspect(const char* path);
+std::string IOSSkylanders_PortalStatus();
+uint32_t IOSSkylanders_TrapLedColor();
+std::string IOSSkylanders_Backup(const char* path, const char* reason);
+std::string IOSSkylanders_Restore(const char* figurePath, const char* backupPath);
 bool nnNfp_isInitialized();
 bool nnNfp_touchNfcTagFromFile(const fs::path& filePath, uint32* nfcError);
 std::string IOSGraphicPacks_List();
@@ -3981,6 +3986,34 @@ const char* cemu_bridge_usb_device_move_dimensions(int fromSlot, int toSlot) {
     static thread_local std::string g_usbDeviceMoveError;
     g_usbDeviceMoveError = IOSEmulatedDevices_MoveDimensions(fromSlot, toSlot);
     return g_usbDeviceMoveError.empty() ? nullptr : g_usbDeviceMoveError.c_str();
+}
+
+const char* cemu_bridge_skylander_inspect(const char* path) {
+    static thread_local std::string g_skylanderInspect;
+    g_skylanderInspect = IOSSkylanders_Inspect(path);
+    return g_skylanderInspect.c_str();
+}
+
+const char* cemu_bridge_skylander_portal_status(void) {
+    static thread_local std::string g_skylanderPortalStatus;
+    g_skylanderPortalStatus = IOSSkylanders_PortalStatus();
+    return g_skylanderPortalStatus.c_str();
+}
+
+uint32_t cemu_bridge_skylander_trap_led_color(void) {
+    return IOSSkylanders_TrapLedColor();
+}
+
+const char* cemu_bridge_skylander_backup(const char* path, const char* reason) {
+    static thread_local std::string g_skylanderBackupError;
+    g_skylanderBackupError = IOSSkylanders_Backup(path, reason);
+    return g_skylanderBackupError.empty() ? nullptr : g_skylanderBackupError.c_str();
+}
+
+const char* cemu_bridge_skylander_restore(const char* figurePath, const char* backupPath) {
+    static thread_local std::string g_skylanderRestoreError;
+    g_skylanderRestoreError = IOSSkylanders_Restore(figurePath, backupPath);
+    return g_skylanderRestoreError.empty() ? nullptr : g_skylanderRestoreError.c_str();
 }
 
 // ---------------------------------------------------------------------------

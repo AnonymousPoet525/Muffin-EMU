@@ -197,6 +197,11 @@ jobs:
           clang++ -std=c++17 -Wall -Wextra -I src/ios/Bridge ci/stall-detector-test.cpp -o "$RUNNER_TEMP/stall-detector-test"
           "$RUNNER_TEMP/stall-detector-test"
 
+      # Skylanders figure format, checksums, trap villain storage, backups and atomic saving
+      # (src/Cafe/OS/libs/nsyshid/SkylanderFigure.cpp). Plain C++ with synthetic fixtures only.
+      - name: Unit-test the Skylanders figure format
+        run: CXX=clang++ TMPDIR="$RUNNER_TEMP" bash tests/skylanders/run_tests.sh
+
       - name: Select full Xcode
         run: |
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer

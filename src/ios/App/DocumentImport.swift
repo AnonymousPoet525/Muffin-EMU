@@ -19,6 +19,7 @@ enum DocumentImport {
     /// `asCopy` is false so the URL keeps its security scope and folders can be picked.
     static func present(
         contentTypes: [UTType],
+        allowsMultipleSelection: Bool = false,
         completion: @escaping (Result<[URL], Error>) -> Void
     ) {
         // Wait for the menu to finish dismissing; presenting during dismissal is dropped.
@@ -32,7 +33,7 @@ enum DocumentImport {
                 forOpeningContentTypes: contentTypes,
                 asCopy: false
             )
-            picker.allowsMultipleSelection = false
+            picker.allowsMultipleSelection = allowsMultipleSelection
             // The library accepts .rpx/.wux/.wud/.wua, none of which iOS knows by name.
             // Showing extensions is the only way to tell two dumps of the same game
             // apart in the picker.
