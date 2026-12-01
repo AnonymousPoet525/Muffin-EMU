@@ -158,6 +158,14 @@ std::string IOSSkylanders_PortalStatus();
 uint32_t IOSSkylanders_TrapLedColor();
 std::string IOSSkylanders_Backup(const char* path, const char* reason);
 std::string IOSSkylanders_Restore(const char* figurePath, const char* backupPath);
+std::string IOSSkylanders_GameForTitle(uint64_t titleId);
+std::string IOSSkylanders_CatalogMenu(const char* gameKey, bool showAll);
+std::string IOSSkylanders_CatalogBrowse(const char* gameKey, const char* element, const char* kindKey, bool showAll);
+int IOSInfinity_VersionForTitle(const char* title);
+std::string IOSInfinity_CatalogBrowse(int version, const char* kindKey, bool showAll);
+std::string IOSInfinity_Inspect(const char* path);
+std::string IOSInfinity_BaseStatus();
+std::string IOSInfinity_Restore(const char* figurePath, const char* backupPath);
 bool nnNfp_isInitialized();
 bool nnNfp_touchNfcTagFromFile(const fs::path& filePath, uint32* nfcError);
 std::string IOSGraphicPacks_List();
@@ -4014,6 +4022,52 @@ const char* cemu_bridge_skylander_restore(const char* figurePath, const char* ba
     static thread_local std::string g_skylanderRestoreError;
     g_skylanderRestoreError = IOSSkylanders_Restore(figurePath, backupPath);
     return g_skylanderRestoreError.empty() ? nullptr : g_skylanderRestoreError.c_str();
+}
+
+const char* cemu_bridge_skylander_game_for_title(uint64_t titleId) {
+    static thread_local std::string g_skylanderGameKey;
+    g_skylanderGameKey = IOSSkylanders_GameForTitle(titleId);
+    return g_skylanderGameKey.c_str();
+}
+
+const char* cemu_bridge_skylander_catalog_menu(const char* gameKey, bool showAll) {
+    static thread_local std::string g_skylanderCatalogMenu;
+    g_skylanderCatalogMenu = IOSSkylanders_CatalogMenu(gameKey, showAll);
+    return g_skylanderCatalogMenu.c_str();
+}
+
+const char* cemu_bridge_skylander_catalog_browse(const char* gameKey, const char* element, const char* kindKey, bool showAll) {
+    static thread_local std::string g_skylanderCatalogBrowse;
+    g_skylanderCatalogBrowse = IOSSkylanders_CatalogBrowse(gameKey, element, kindKey, showAll);
+    return g_skylanderCatalogBrowse.c_str();
+}
+
+int cemu_bridge_infinity_version_for_title(const char* title) {
+    return IOSInfinity_VersionForTitle(title);
+}
+
+const char* cemu_bridge_infinity_catalog_browse(int version, const char* kindKey, bool showAll) {
+    static thread_local std::string g_infinityCatalogBrowse;
+    g_infinityCatalogBrowse = IOSInfinity_CatalogBrowse(version, kindKey, showAll);
+    return g_infinityCatalogBrowse.c_str();
+}
+
+const char* cemu_bridge_infinity_inspect(const char* path) {
+    static thread_local std::string g_infinityInspect;
+    g_infinityInspect = IOSInfinity_Inspect(path);
+    return g_infinityInspect.c_str();
+}
+
+const char* cemu_bridge_infinity_base_status(void) {
+    static thread_local std::string g_infinityBaseStatus;
+    g_infinityBaseStatus = IOSInfinity_BaseStatus();
+    return g_infinityBaseStatus.c_str();
+}
+
+const char* cemu_bridge_infinity_restore(const char* figurePath, const char* backupPath) {
+    static thread_local std::string g_infinityRestoreError;
+    g_infinityRestoreError = IOSInfinity_Restore(figurePath, backupPath);
+    return g_infinityRestoreError.empty() ? nullptr : g_infinityRestoreError.c_str();
 }
 
 // ---------------------------------------------------------------------------

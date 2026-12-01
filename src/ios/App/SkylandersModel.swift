@@ -397,19 +397,42 @@ final class SkylanderLibrary: ObservableObject {
         }
     }
 
+    /// Imported figures by "id:variant" - several physical copies of one figure each keep
+    /// their own entry.
+    var byCatalogKey: [String: [SkylanderFigureInfo]] {
+        Dictionary(grouping: figures.filter { $0.readable }, by: { "\($0.figureID):\($0.variant)" })
+    }
+
+    /// Parsed metadata cache keyed by path and modification date, so reopening the
+    /// library doesn't re-read every dump. Only metadata is kept, never figure data.
+    private static var cache: [String: (Date, SkylanderFigureInfo)] = [:]
+    private static let cacheLock = NSLock()
+
     private static func scan() -> [SkylanderFigureInfo] {
         let fm = FileManager.default
-        guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+        guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
                                          options: [.skipsHiddenFiles]) else { return [] }
         var result: [SkylanderFigureInfo] = []
         for case let url as URL in walker {
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
             if values?.isDirectory == true {
                 if url.lastPathComponent == "Backups" { walker.skipDescendants() }
                 continue
             }
             guard figureExtensions.contains(url.pathExtension.lowercased()), (values?.fileSize ?? 0) >= 1024 else { continue }
-            result.append(SkylanderFigureInfo.inspect(url))
+            let modified = values?.contentModificationDate ?? .distantPast
+            cacheLock.lock()
+            let cached = cache[url.path]
+            cacheLock.unlock()
+            if let cached, cached.0 == modified {
+                result.append(cached.1)
+                continue
+            }
+            let info = SkylanderFigureInfo.inspect(url)
+            cacheLock.lock()
+            cache[url.path] = (modified, info)
+            cacheLock.unlock()
+            result.append(info)
         }
         return result.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }

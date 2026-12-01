@@ -190,6 +190,11 @@ namespace nsyshid::skyfigure
 	// If a previous AtomicWrite was interrupted, finishes or discards it. Returns a short
 	// human-readable note when it changed anything, empty otherwise.
 	std::string RecoverInterruptedWrite(const std::filesystem::path& path);
+	// Format-independent form: the pending copy is promoted only if it is exactly
+	// `expectedSize` bytes, `isComplete` accepts it, and its first `identityBytes` bytes
+	// (the tag UID) match the current file. Used for Disney Infinity figures.
+	std::string RecoverInterruptedWrite(const std::filesystem::path& path, size_t expectedSize,
+										bool (*isComplete)(const std::vector<uint8_t>&), size_t identityBytes);
 
 	// <figure folder>/Backups/
 	std::filesystem::path BackupDirectory(const std::filesystem::path& figurePath);

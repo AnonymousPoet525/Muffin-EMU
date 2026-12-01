@@ -701,19 +701,27 @@ namespace nsyshid::skyfigure
 
 	std::string RecoverInterruptedWrite(const stdfs::path& path)
 	{
+		return RecoverInterruptedWrite(path, kFigureSize, [](const std::vector<uint8_t>& b) {
+			return ParseHeader(b.data()).crcValid();
+		}, 8);
+	}
+
+	std::string RecoverInterruptedWrite(const stdfs::path& path, size_t expectedSize,
+										bool (*isComplete)(const std::vector<uint8_t>&), size_t identityBytes)
+	{
 		const stdfs::path tmp = TempPathFor(path);
 		std::error_code ec;
 		if (!stdfs::exists(tmp, ec))
 			return {};
 
 		std::vector<uint8_t> pending, current;
-		const bool pendingOk = ReadFile(tmp, pending) && pending.size() == kFigureSize &&
-							   ParseHeader(pending.data()).crcValid();
-		const bool currentOk = ReadFile(path, current) && current.size() >= kFigureSize;
+		const bool pendingOk = ReadFile(tmp, pending) && pending.size() == expectedSize && isComplete(pending);
+		const bool currentOk = ReadFile(path, current) && current.size() >= expectedSize;
 
 		// The rename never happened. Promote the pending copy only when it is a complete,
 		// self-consistent copy of the same physical figure (or the original is gone).
-		const bool sameFigure = currentOk && std::equal(pending.begin(), pending.begin() + 8, current.begin());
+		const bool sameFigure = currentOk && pendingOk &&
+								std::equal(pending.begin(), pending.begin() + identityBytes, current.begin());
 		if (pendingOk && (!currentOk || sameFigure))
 		{
 			if (currentOk)

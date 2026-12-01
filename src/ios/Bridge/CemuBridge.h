@@ -493,6 +493,45 @@ const char* cemu_bridge_skylander_backup(const char* path, const char* reason);
 /// the current contents. Refuses while the figure is on the portal. NULL on success.
 const char* cemu_bridge_skylander_restore(const char* figurePath, const char* backupPath);
 
+// ----- Toys-to-life catalogs (Skylanders and Disney Infinity, kept separate) -----------
+// Records are separated by 0x1E, fields by 0x1F. All returned strings are thread-local and
+// valid until the next call to the same function on the same thread.
+
+/// The Skylanders game key ("ssa", "giants", "swapforce", "trapteam", "superchargers",
+/// "imaginators") for a running title ID, or "" if it is not a Skylanders game.
+const char* cemu_bridge_skylander_game_for_title(uint64_t titleId);
+
+/// What to browse for `gameKey`: "E\x1F<element>" records for each element with
+/// compatible figures, then "K\x1F<kindKey>\x1F<kind name>" for special categories.
+const char* cemu_bridge_skylander_catalog_menu(const char* gameKey, bool showAll);
+
+/// Catalog figures for one element (or, if `element` is empty, one special kind),
+/// grouped by release game, the running game first then older games newest to oldest.
+/// "G\x1Fgame\x1Fgame name" starts a group; each figure is "F\x1Fid\x1Fvariant\x1Fname\x1F
+/// element\x1Fkind\x1Fedition\x1Fseries\x1Frelease game".
+const char* cemu_bridge_skylander_catalog_browse(const char* gameKey, const char* element, const char* kindKey, bool showAll);
+
+/// 1, 2 or 3 for a running Disney Infinity game (by its title), 0 otherwise.
+int cemu_bridge_infinity_version_for_title(const char* title);
+
+/// Catalog for one Infinity kind ("character", "playset", "roundDisc", "hexDisc"),
+/// grouped by game version, the running version first. "G\x1Fversion" starts a group;
+/// each figure is "F\x1Fnumber\x1Fname\x1Fgroup\x1Fbrand\x1Fversion".
+const char* cemu_bridge_infinity_catalog_browse(int version, const char* kindKey, bool showAll);
+
+/// Identifies a Disney Infinity .bin without loading it ("key=value" lines): ok, error,
+/// number, name, version, kind, kindName, group, brand, catalogued, fits (comma-separated
+/// base positions it may go in), loadedSlot.
+const char* cemu_bridge_infinity_inspect(const char* path);
+
+/// One record per base position (0-8): present (1/0), saves since placed, last save
+/// failed (1/0), file path, name.
+const char* cemu_bridge_infinity_base_status(void);
+
+/// Replaces an Infinity figure with one of its backups (validated as an Infinity figure),
+/// after backing up its current contents. Refuses while it is on the base. NULL on success.
+const char* cemu_bridge_infinity_restore(const char* figurePath, const char* backupPath);
+
 /// Taps an amiibo on the emulated NFC reader: the core's nnNfp_touchNfcTagFromFile (desktop
 /// Cemu's "Load amiibo / NFC file"). `path` is a full NTAG215 dump (.bin/.nfc, 532 to 572
 /// bytes). NULL on success; otherwise a short reason to show the player: no game has started

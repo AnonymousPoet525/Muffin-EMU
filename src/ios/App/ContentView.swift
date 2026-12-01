@@ -2880,7 +2880,9 @@ struct EmulatorViewOptimized: View {
             )
         }
         .sheet(isPresented: $showEmulatedDevices) {
-            EmulatedDevicesView()
+            // The running game decides which toys-to-life menu is offered first.
+            EmulatedDevicesView(runningTitleID: gameManager.currentGame?.titleId,
+                                runningTitle: gameManager.currentGame?.title)
         }
         .sheet(isPresented: $showAmiibo) {
             AmiiboSheet { message in

@@ -14,7 +14,10 @@
 // never has to include the Objective-C-compatible bridge header.
 #include "Cafe/OS/libs/nsyshid/Skylander.h"
 #include "Cafe/OS/libs/nsyshid/SkylanderFigure.h"
+#include "Cafe/OS/libs/nsyshid/SkylanderCatalog.h"
 #include "Cafe/OS/libs/nsyshid/Infinity.h"
+#include "Cafe/OS/libs/nsyshid/InfinityFigure.h"
+#include "Cafe/OS/libs/nsyshid/InfinityCatalog.h"
 #include "Cafe/OS/libs/nsyshid/Dimensions.h"
 
 #include "Common/FileStream.h"
@@ -247,6 +250,56 @@ std::string LoadSkylanderFigure(int slot, const fs::path& filePath)
 	current.path = filePath;
 	return {};
 }
+
+namespace inf = nsyshid::inffigure;
+
+bool InfinityFileComplete(const std::vector<uint8_t>& bytes)
+{
+	return inf::Identify(bytes).ok;
+}
+
+const char* InfinityPositionsText(inf::Kind kind)
+{
+	switch (kind)
+	{
+	case inf::Kind::Character: return "Player One or Player Two";
+	case inf::Kind::PlaySet: return "Play Set / Power Disc";
+	case inf::Kind::HexDisc: return "one of the three hexagon positions (Play Set / Power Disc, Power Disc Two, Power Disc Three)";
+	case inf::Kind::RoundDisc: return "a player's ability position";
+	default: return "no known position";
+	}
+}
+
+std::string LoadInfinityFigure(int slot, const fs::path& filePath)
+{
+	sky::RecoverInterruptedWrite(filePath, inf::kFigureSize, InfinityFileComplete, 7);
+
+	std::vector<uint8_t> bytes;
+	if (!ReadWholeFile(filePath, bytes))
+		return "Unable to open the figure file.";
+	const inf::Identity id = inf::Identify(bytes);
+	if (!id.ok)
+		return id.error;
+	if (!inf::FitsSlot(id.number, slot))
+	{
+		const std::string name = nsyshid::g_infinitybase.FindFigure(id.number).second;
+		return fmt::format("{} is a {} and goes in {}.", name, inf::KindName(id.kind), InfinityPositionsText(id.kind));
+	}
+
+	std::string backupError;
+	sky::BackupFigure(filePath, "before play", kSkylanderBackupsToKeep, &backupError);
+	if (!backupError.empty())
+		return "The figure was not loaded because it could not be backed up first: " + backupError;
+
+	IOSEmulatedDevices_Clear(kInfinity, slot);
+	std::array<uint8, nsyshid::INF_FIGURE_SIZE> data{};
+	std::copy_n(bytes.begin(), data.size(), data.begin());
+	const uint32 number = nsyshid::g_infinitybase.LoadFigure(data, nullptr, (uint8)slot, filePath);
+	auto& current = s_infinitySlots[slot];
+	current.name = nsyshid::g_infinitybase.FindFigure(number).second;
+	current.path = filePath;
+	return {};
+}
 } // namespace
 
 std::string IOSEmulatedDevices_Load(int device, int slot, const char* path)
@@ -273,6 +326,8 @@ std::string IOSEmulatedDevices_Load(int device, int slot, const char* path)
 
 	if (device == kSkylanders)
 		return LoadSkylanderFigure(slot, filePath);
+	if (device == kInfinity)
+		return LoadInfinityFigure(slot, filePath);
 
 	std::unique_ptr<FileStream> file(FileStream::openFile2(filePath, true));
 	if (!file)
@@ -473,6 +528,173 @@ std::string IOSSkylanders_Restore(const char* figurePath, const char* backupPath
 		return "Unable to read the backup.";
 	if (std::string error = sky::ValidateForLoad(bytes, nullptr); !error.empty())
 		return "That backup is not a usable figure: " + error;
+	std::string error;
+	sky::BackupFigure(target, "before restore", kSkylanderBackupsToKeep, &error);
+	if (!error.empty())
+		return "Not restored, because the current figure could not be backed up first: " + error;
+	if (!sky::AtomicWrite(target, bytes.data(), bytes.size(), &error))
+		return "Restore failed: " + error;
+	return {};
+}
+
+// ----- Toys-to-life catalogs and the Infinity Base (CemuBridge.h) -----
+
+namespace
+{
+nsyshid::skyfigure::Game GameFromKey(const char* key)
+{
+	using G = nsyshid::skyfigure::Game;
+	const std::string k = key ? key : "";
+	for (G g : {G::SpyrosAdventure, G::Giants, G::SwapForce, G::TrapTeam, G::SuperChargers, G::Imaginators})
+		if (k == sky::GameKey(g))
+			return g;
+	return G::Unknown;
+}
+
+void AppendSkylanderGroups(std::ostringstream& out, const std::vector<nsyshid::skycatalog::Group>& groups)
+{
+	namespace cat = nsyshid::skycatalog;
+	for (const auto& g : groups)
+	{
+		out << 'G' << '\x1F' << sky::GameKey(g.game) << '\x1F' << sky::GameName(g.game) << '\x1E';
+		for (const auto* e : g.entries)
+		{
+			out << 'F' << '\x1F' << e->id << '\x1F' << e->variant << '\x1F' << Sanitize(e->name) << '\x1F'
+				<< sky::ElementName(cat::ElementOf(*e)) << '\x1F' << sky::KindKey(cat::KindOf(*e)) << '\x1F'
+				<< Sanitize(cat::Edition(*e)) << '\x1F' << cat::SeriesNumber(*e) << '\x1F'
+				<< sky::GameKey(cat::ReleaseGame(*e)) << '\x1E';
+		}
+	}
+}
+} // namespace
+
+std::string IOSSkylanders_GameForTitle(uint64_t titleId)
+{
+	const auto g = nsyshid::skycatalog::GameForTitleId(titleId);
+	return g == nsyshid::skyfigure::Game::Unknown ? std::string{} : sky::GameKey(g);
+}
+
+std::string IOSSkylanders_CatalogMenu(const char* gameKey, bool showAll)
+{
+	namespace cat = nsyshid::skycatalog;
+	const auto game = GameFromKey(gameKey);
+	std::ostringstream out;
+	for (auto el : cat::ElementsFor(game, showAll))
+		out << 'E' << '\x1F' << sky::ElementName(el) << '\x1E';
+	for (auto k : cat::SpecialKindsFor(game, showAll))
+		out << 'K' << '\x1F' << sky::KindKey(k) << '\x1F' << sky::KindName(k) << '\x1E';
+	return out.str();
+}
+
+std::string IOSSkylanders_CatalogBrowse(const char* gameKey, const char* element, const char* kindKey, bool showAll)
+{
+	namespace cat = nsyshid::skycatalog;
+	const auto game = GameFromKey(gameKey);
+	std::ostringstream out;
+	if (element && *element)
+	{
+		for (int i = 1; i <= 11; i++)
+			if (std::string(sky::ElementName(sky::Element(i))) == element)
+				AppendSkylanderGroups(out, cat::BrowseElement(game, sky::Element(i), showAll));
+	}
+	else if (kindKey && *kindKey)
+	{
+		for (int i = 1; i <= 11; i++)
+			if (std::string(sky::KindKey(sky::Kind(i))) == kindKey)
+				AppendSkylanderGroups(out, cat::BrowseKind(game, sky::Kind(i), showAll));
+	}
+	return out.str();
+}
+
+int IOSInfinity_VersionForTitle(const char* title)
+{
+	return nsyshid::infcatalog::VersionForTitle(title ? title : "");
+}
+
+std::string IOSInfinity_CatalogBrowse(int version, const char* kindKey, bool showAll)
+{
+	namespace cat = nsyshid::infcatalog;
+	std::ostringstream out;
+	for (int i = 1; i <= 4; i++)
+	{
+		const auto kind = inf::Kind(i);
+		if (std::string(inf::KindKey(kind)) != (kindKey ? kindKey : ""))
+			continue;
+		for (const auto& g : cat::Browse(version, kind, showAll))
+		{
+			out << 'G' << '\x1F' << g.version << '\x1E';
+			for (const auto* e : g.entries)
+				out << 'F' << '\x1F' << e->number << '\x1F' << Sanitize(e->name) << '\x1F' << Sanitize(e->group) << '\x1F'
+					<< Sanitize(e->brand) << '\x1F' << int(e->version) << '\x1E';
+		}
+	}
+	return out.str();
+}
+
+std::string IOSInfinity_Inspect(const char* path)
+{
+	std::ostringstream out;
+	std::vector<uint8_t> bytes;
+	if (!ReadWholeFile(fs::path(path ? path : ""), bytes))
+	{
+		out << "ok=0\nerror=Unable to read the file.\n";
+		return out.str();
+	}
+	const inf::Identity id = inf::Identify(bytes);
+	if (!id.ok)
+	{
+		out << "ok=0\nerror=" << Sanitize(id.error) << '\n';
+		return out.str();
+	}
+	const auto* entry = nsyshid::infcatalog::Find(id.number);
+	out << "ok=1\n";
+	out << "number=" << id.number << '\n';
+	out << "name=" << Sanitize(entry ? entry->name : nsyshid::g_infinitybase.FindFigure(id.number).second) << '\n';
+	out << "version=" << (entry ? int(entry->version) : 0) << '\n';
+	out << "kind=" << inf::KindKey(id.kind) << '\n';
+	out << "kindName=" << inf::KindName(id.kind) << '\n';
+	out << "group=" << Sanitize(entry ? entry->group : "") << '\n';
+	out << "brand=" << Sanitize(entry ? entry->brand : "") << '\n';
+	out << "catalogued=" << (entry ? 1 : 0) << '\n';
+	std::string fits;
+	for (int s = 0; s < (int)nsyshid::MAX_FIGURES; s++)
+		if (inf::FitsSlot(id.number, s))
+			fits += (fits.empty() ? "" : ",") + std::to_string(s);
+	out << "fits=" << fits << '\n';
+	int loaded = -1;
+	for (size_t i = 0; i < s_infinitySlots.size(); i++)
+		if (!s_infinitySlots[i].path.empty() && s_infinitySlots[i].path == fs::path(path ? path : ""))
+			loaded = (int)i;
+	out << "loadedSlot=" << loaded << '\n';
+	return out.str();
+}
+
+std::string IOSInfinity_BaseStatus()
+{
+	std::ostringstream out;
+	for (size_t i = 0; i < s_infinitySlots.size(); i++)
+	{
+		if (i != 0)
+			out << '\x1E';
+		const auto& s = s_infinitySlots[i];
+		const auto info = s.path.empty() ? nsyshid::InfinityUSB::SlotInfo{} : nsyshid::g_infinitybase.GetSlotInfo((uint8)i);
+		out << (info.present ? 1 : 0) << '\x1F' << info.saveCount << '\x1F' << (info.saveFailed ? 1 : 0) << '\x1F'
+			<< Sanitize(_pathToUtf8(s.path)) << '\x1F' << Sanitize(s.name);
+	}
+	return out.str();
+}
+
+std::string IOSInfinity_Restore(const char* figurePath, const char* backupPath)
+{
+	const fs::path target(figurePath ? figurePath : "");
+	for (const auto& s : s_infinitySlots)
+		if (!s.path.empty() && s.path == target)
+			return "Take the figure off the base before restoring a backup.";
+	std::vector<uint8_t> bytes;
+	if (!ReadWholeFile(fs::path(backupPath ? backupPath : ""), bytes))
+		return "Unable to read the backup.";
+	if (const auto id = inf::Identify(bytes); !id.ok)
+		return "That backup is not a usable Disney Infinity figure: " + id.error;
 	std::string error;
 	sky::BackupFigure(target, "before restore", kSkylanderBackupsToKeep, &error);
 	if (!error.empty())

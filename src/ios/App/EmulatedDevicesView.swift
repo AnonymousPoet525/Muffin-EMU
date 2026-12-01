@@ -140,7 +140,16 @@ enum EmulatedFigureStore {
 /// while one of them is on and from Settings.
 struct EmulatedDevicesView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var device = EmulatedDevice.skylanders
+    @State private var device: EmulatedDevice
+    private let context: ToysToLifeContext
+
+    /// `runningTitleID` / `runningTitle` identify the game in progress (nil from Settings),
+    /// so the right toys-to-life menu is offered first.
+    init(runningTitleID: UInt64? = nil, runningTitle: String? = nil) {
+        let context = ToysToLifeContext(titleID: runningTitleID, title: runningTitle)
+        self.context = context
+        _device = State(initialValue: context.infinityVersion > 0 ? .infinity : .skylanders)
+    }
 
     var body: some View {
         NavigationView {
@@ -148,6 +157,8 @@ struct EmulatedDevicesView: View {
                 MuffinTheme.backgroundGradient.ignoresSafeArea()
 
                 List {
+                    ToysToLifeEntrySection(context: context)
+
                     if device == .skylanders {
                         Section {
                             NavigationLink {
@@ -337,6 +348,12 @@ private struct EmulatedDeviceSlotsSection: View {
                         case .imported(let url), .alreadyInLibrary(let url): imported = url
                         case .rejected(let reason): errorMessage = reason; return
                         }
+                    }
+                } else if device == .infinity,
+                          !source.resolvingSymlinksInPath().path.hasPrefix(EmulatedFigureStore.directory(for: device).resolvingSymlinksInPath().path + "/") {
+                    switch InfinityLibrary.importFigure(source) {
+                    case .imported(let url), .alreadyInLibrary(let url): imported = url
+                    case .rejected(let reason): errorMessage = reason; return
                     }
                 } else {
                     imported = EmulatedFigureStore.importFile(source, device: device)

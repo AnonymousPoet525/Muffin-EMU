@@ -47,7 +47,7 @@ To make an Imaginator:
 
 > **Not yet verified.** Steps 1 to 5 have not been tested on an iPhone with the real game. See the [compatibility matrix](#compatibility-matrix). The Cemu wiki says crystals created by an emulator work only with the Signature Patch. MuffinEMU doesn't create or fake factory signatures.
 
-Creation Crystals use figure IDs 680 to 699. No source MuffinEMU could check says which ID belongs to which element, so crystals show their ID instead of a guessed element. The game shows the element when the crystal is placed.
+Creation Crystals use figure IDs 680 to 699. IDs 680 to 689 are the ten elements in the same order as Trap Team traps: 680 Magic, 681 Water, 682 Air, 683 Undead, 684 Tech, 685 Fire, 686 Earth, 687 Life, 688 Dark, 689 Light. This was verified against real crystal dumps and portalsync's data, and the library shows each crystal's element.
 
 ## Swap Force and SuperChargers
 
@@ -100,8 +100,9 @@ No row is marked *working on iPhone*, because this work was done without an iPho
 | CRC16 header checksum, MD5 key derivation, AES-128 (FIPS-197 vectors) | Automated |
 | Decrypt/encrypt round trip, untouched header and sector trailers | Automated |
 | Save copy selection, including counter wrap at 255 | Automated |
-| Checksums type 1, 2 and 3 for characters; type 3 for traps (all villain slots) | Automated, built from the published spec. Not yet compared with a real dump. |
-| Trap villain decoding (count, six slots, evolved, hat, trinket) | Automated, built from the published spec. Not yet compared with a real dump. |
+| Checksums type 1, 2 and 3 for characters; type 3 for traps (all villain slots) | Automated. **Verified on real dumps:** types 1 and 2 valid on 119/119 saved figures, trap type 3 on 52/52 traps ([details](TOYS_TO_LIFE.md#verified-against-real-figures)) |
+| Trap villain decoding (count, six slots, evolved, hat, trinket) | Automated. **Verified on real traps:** decoded villains match the villain each trap is named after |
+| Creation Crystal element (680 Magic … 689 Light) | **Verified** against real crystals sorted by element, and portalsync |
 | Classification of all 481 figures in the core's table (no unknowns, 59 traps, 31 Senseis) | Automated |
 | Atomic write, backup and prune, original kept, interrupted-write recovery (3 cases) | Automated |
 | Blank figure creation matches Cemu's layout | Automated |

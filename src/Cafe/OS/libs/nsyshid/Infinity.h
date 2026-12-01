@@ -51,11 +51,23 @@ namespace nsyshid
 		struct InfinityFigure final
 		{
 			std::unique_ptr<FileStream> infFile;
+			// When set, saves are atomic (temp file + rename) instead of in place.
+			fs::path infPath;
 			std::array<uint8, INF_FIGURE_SIZE> data{};
 			bool present = false;
 			uint8 orderAdded = 255;
+			uint32 saveCount = 0;
+			bool saveFailed = false;
 			void Save();
 		};
+
+		struct SlotInfo
+		{
+			bool present = false;
+			uint32 saveCount = 0;
+			bool saveFailed = false;
+		};
+		SlotInfo GetSlotInfo(uint8 position);
 
 		void SendCommand(uint8* buf, uint32 length);
 		std::array<uint8, 32> GetStatus();
@@ -74,7 +86,7 @@ namespace nsyshid
 
 		bool RemoveFigure(uint8 position);
 		uint32 LoadFigure(const std::array<uint8, INF_FIGURE_SIZE>& buf,
-						  std::unique_ptr<FileStream>, uint8 position);
+						  std::unique_ptr<FileStream>, uint8 position, fs::path path = {});
 		bool CreateFigure(fs::path pathName, uint32 figureNum, uint8 series);
 		static std::map<const uint32, const std::pair<const uint8, const char*>> GetFigureList();
 		std::pair<uint8, std::string> FindFigure(uint32 figNum);

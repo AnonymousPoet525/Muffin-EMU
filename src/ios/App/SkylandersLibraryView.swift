@@ -592,6 +592,9 @@ struct NewCreationCrystalView: View {
     @State private var placeNow = true
     @State private var error: String?
 
+    /// Element order of IDs 680-689 (same order as Trap Team traps 210-219).
+    static let elements = ["Magic", "Water", "Air", "Undead", "Tech", "Fire", "Earth", "Life", "Dark", "Light"]
+
     var body: some View {
         NavigationView {
             Form {
@@ -602,11 +605,13 @@ struct NewCreationCrystalView: View {
                     Text("The name is just the file name, so you can tell your crystals apart.")
                 }
                 Section {
-                    Picker("Crystal ID", selection: $crystalID) {
-                        ForEach(680..<700, id: \.self) { Text("\($0)").tag($0) }
+                    Picker("Element", selection: $crystalID) {
+                        ForEach(Array(Self.elements.enumerated()), id: \.offset) { index, element in
+                            Text(element).tag(680 + index)
+                        }
                     }
                 } footer: {
-                    Text("Creation Crystals use figure IDs 680-699. Which ID belongs to which element isn't documented anywhere MuffinEMU could verify, so the game shows the element once the crystal is placed. Pick another ID for a different element.")
+                    Text("Creation Crystal IDs 680-689 are the ten elements (checked against real crystals).")
                 }
                 Section {
                     Toggle("Place on the portal now", isOn: $placeNow)
@@ -634,8 +639,14 @@ struct NewCreationCrystalView: View {
     private func create() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let file = try SkylanderLibrary.createFigure(id: UInt16(crystalID), variant: 0,
-                                                         name: trimmed.isEmpty ? "Creation Crystal \(crystalID)" : trimmed)
+            let element = Self.elements.indices.contains(crystalID - 680) ? Self.elements[crystalID - 680] : "\(crystalID)"
+            // Use a real crystal's shape variant for this element (e.g. 0x520F Reactor)
+            // rather than 0, which no factory crystal carries.
+            let variant = SkylanderCatalog.browse(game: .imaginators, element: nil, kind: "crystal", showAll: true)
+                .flatMap { $0.figures }
+                .first { $0.id == crystalID }?.variant ?? 0
+            let file = try SkylanderLibrary.createFigure(id: UInt16(crystalID), variant: UInt16(variant),
+                                                         name: trimmed.isEmpty ? "\(element) Creation Crystal" : trimmed)
             library.update(file)
             if placeNow && !portal.place(file) {
                 error = "Crystal created, but it couldn't be placed: \(portal.lastError ?? "unknown error")"

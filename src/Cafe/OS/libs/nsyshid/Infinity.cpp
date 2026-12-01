@@ -1,4 +1,5 @@
 #include "Infinity.h"
+#include "SkylanderFigure.h" // generic AtomicWrite (format-independent)
 
 #include <random>
 
@@ -818,11 +819,44 @@ namespace nsyshid
 
 	void InfinityUSB::InfinityFigure::Save()
 	{
+		if (!infPath.empty())
+		{
+			// Same crash-safe write the Skylanders portal uses: the file on disk is always a
+			// complete figure. Runs under m_infinityMutex on each block the game writes.
+			std::string error;
+			if (skyfigure::AtomicWrite(infPath, data.data(), data.size(), &error))
+			{
+				saveCount++;
+				saveFailed = false;
+			}
+			else
+			{
+				if (!saveFailed)
+					cemuLog_log(LogType::Force, "Infinity base: saving {} failed: {}", _pathToUtf8(infPath), error);
+				saveFailed = true;
+			}
+			return;
+		}
+
 		if (!infFile)
 			return;
 
 		infFile->SetPosition(0);
 		infFile->writeData(data.data(), data.size());
+		saveCount++;
+	}
+
+	InfinityUSB::SlotInfo InfinityUSB::GetSlotInfo(uint8 position)
+	{
+		std::lock_guard lock(m_infinityMutex);
+		SlotInfo info;
+		if (position >= MAX_FIGURES)
+			return info;
+		const auto& f = m_figures[position];
+		info.present = f.present;
+		info.saveCount = f.saveCount;
+		info.saveFailed = f.saveFailed;
+		return info;
 	}
 
 	bool InfinityUSB::RemoveFigure(uint8 position)
@@ -832,6 +866,7 @@ namespace nsyshid
 
 		figure.Save();
 		figure.infFile.reset();
+		figure.infPath.clear();
 
 		if (figure.present)
 		{
@@ -855,7 +890,7 @@ namespace nsyshid
 
 	uint32
 	InfinityUSB::LoadFigure(const std::array<uint8, INF_FIGURE_SIZE>& buf,
-							std::unique_ptr<FileStream> inFile, uint8 position)
+							std::unique_ptr<FileStream> inFile, uint8 position, fs::path path)
 	{
 		std::lock_guard lock(m_infinityMutex);
 		uint8 orderAdded;
@@ -880,6 +915,9 @@ namespace nsyshid
 		InfinityFigure& figure = m_figures[position];
 
 		figure.infFile = std::move(inFile);
+		figure.infPath = std::move(path);
+		figure.saveCount = 0;
+		figure.saveFailed = false;
 		memcpy(figure.data.data(), buf.data(), figure.data.size());
 		figure.present = true;
 		if (figure.orderAdded == 255)

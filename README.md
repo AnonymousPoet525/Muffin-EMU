@@ -74,6 +74,7 @@ Both IPAs are attached to every [release](https://github.com/MuffinEMU/Muffin-EM
 | **On-screen GamePad** | Laid out from measurements of a real Wii U GamePad, with an optional analog stick, comfort controls, skins and a per-control layout editor. Four more control styles (Zone, Float, Adaptive and Frame) can be chosen in Settings, and the original stays the default. MFi and Bluetooth controllers work alongside it. |
 | **Displays** | Single screen, both screens, or the TV image on an external display. |
 | **Extras** | Graphic packs, save transfer, a persistent shader cache, and an in-app launch log for troubleshooting. |
+| **Toys-to-life** | Emulated Skylanders Portal and Disney Infinity Base with a game-aware figure menu, Trap Team villains, Imaginators Creation Crystals, and backups and crash-safe saves for your own figure dumps. See [Toys-to-life](docs/TOYS_TO_LIFE.md) and [Skylanders](docs/SKYLANDERS.md). Not yet tested on a device. |
 | **Themes** | 31 app icons, each with a matching theme. |
 
 ## Screenshots
