@@ -449,3 +449,42 @@ A **Record audio** capture (HOME menu) taps the TV mix before the iOS output sta
   - Swap Force: the same family, plus `ACConnect`, `OSSendAppSwitchRequest` and the tessellation setters.
 
   `GetMyPresence` is the most plausible link to an account/online loop: Cemu's friend service has the data but doesn't export the call. It is unconfirmed until the new hang report shows which call the game thread spins on.
+
+### Disney Infinity 1.0 loading stall: traced on desktop Cemu 2.6 (same game file)
+
+Disney Infinity 1.0 was run on the tester's desktop Cemu 2.6 with extra logging, reversible test graphic packs and
+Cemu's GDB stub, which records every guest thread's position and call stack during the stall.
+
+1. **The GameSpy check at "Connecting" is not a hang.** The game sends a UDP query to
+   `diwiiu.available.gs.nintendowifi.net:27900`. That name no longer resolves. The game gives up after about 32 s and
+   continues.
+2. **`nn::fp::UpdateGameMode` failed every frame (fixed, commit 2bc115b).**
+   - Cemu's friend service returned a fatal error whenever there is no friend-server session (online mode off).
+   - The game calls it every frame after the start-up dialogs and retries forever. The game has one call site at
+     `0x0352F580`. The iPhone hang report caught the game thread returning to `0x0352F584`.
+   - The presence is now kept locally and the call succeeds, like the read-only friend calls Cemu already answers
+     offline. Upstream Cemu still has the old code.
+   - A one-instruction test pack proved the loop is gone on desktop.
+3. **Next, the online layer.**
+   - Cemu always reports the console as connected, so the game starts its NetZ/NEX online layer: UDP ports 9100 and
+     9409, the GameSpy master server, and a "CafeAcquireIndependentServiceTokenThread". It keeps sending heartbeats that
+     are never answered.
+   - A test pack made `nn::ac::GetConnectStatus` report "failed", as on a console without internet. The game then
+     shows its network error (blank in desktop Cemu, which has no system files), skips the account prompts, and reaches
+     the title screen.
+4. **After "Press Start" it still spins.**
+   - No file is opened or read after Start, and the save folder stays empty.
+   - Every helper thread is idle: renderer, sound, particles, job workers, the Storage System (its idle loop at
+     `0x02063E4C`), the base update thread and FMOD.
+   - The GameThread runs its normal main loop every frame (`0x0205D138` → `0x0208DD00` → `0x0208CBD8`), so the game is
+     waiting on a condition that nothing produces.
+   - Placing a character or a Play Set on the virtual base changes nothing.
+5. **The dump is the disc version.**
+   - The tester's dump is title version 1 with no update. Disney Infinity 1.0's last update is v49 (title
+     0005000E10132900).
+   - The Cemu wiki reports were made with "the latest patch", and the one Playable report (Cemu 2.7) does not say
+     whether online mode was on.
+   - The next test is the same file with the v49 update from the tester's own console installed.
+
+The test packs live only in the tester's Cemu folder, with copies and a manifest under
+`Muffin-Emu-Testing/Patched/graphicPacks/`. The game files were not modified.
