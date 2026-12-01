@@ -150,14 +150,18 @@ namespace erreula
 			return m_buttonSelection != BUTTON_SELECTION::NONE;
 		}
 
+		// "Was the left/right button the one chosen?" These used `!=` (copied from IsDecideSelectButtonError, which
+		// asks whether any button was chosen), so each answered yes for every choice except its own, and both said yes
+		// before anything was pressed. A title that branches on the answer took the other button's path: Disney Infinity
+		// after its missing-Nintendo-Network-ID dialog (102-1021) is the known case. Same fix as cemu-project/Cemu PR 2008.
 		bool IsDecideSelectLeftButtonError() const
 		{
-			return m_buttonSelection != BUTTON_SELECTION::LEFT;
+			return m_buttonSelection == BUTTON_SELECTION::LEFT;
 		}
 
 		bool IsDecideSelectRightButtonError() const
 		{
-			return m_buttonSelection != BUTTON_SELECTION::RIGHT;
+			return m_buttonSelection == BUTTON_SELECTION::RIGHT;
 		}
 
 		void SetButtonSelection(BUTTON_SELECTION selection)

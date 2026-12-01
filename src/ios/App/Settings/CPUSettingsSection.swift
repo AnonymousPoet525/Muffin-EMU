@@ -16,6 +16,7 @@ struct CPUSettingsSection: View {
     @ObservedObject private var thermal = ThermalMonitor.shared
     @AppStorage(HeatDisplayMode.storageKey) private var heatDisplayMode = HeatDisplayMode.word.rawValue
     @AppStorage(SettingsMode.storageKey) private var settingsModeRaw = SettingsMode.defaultValue.rawValue
+    @AppStorage(MemoryProfileSetting.storageKey) private var memoryProfileRaw = MemoryProfileSetting.defaultValue.rawValue
 
     @State private var coreWarning: CoreMode?
 
@@ -176,6 +177,27 @@ struct CPUSettingsSection: View {
                 }
             }
 
+            // Memory profile: real budgets in the core (DeviceCaps::MemoryProfile), applied at the next game start.
+            VStack(alignment: .leading, spacing: 4) {
+                Picker(selection: $memoryProfileRaw) {
+                    ForEach(MemoryProfileSetting.allCases) { profile in
+                        Text(profile.title).tag(profile.rawValue)
+                    }
+                } label: {
+                    Text("Memory profile")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                }
+                .pickerStyle(.menu)
+                .tint(MuffinTheme.accentText)
+                .onChange(of: memoryProfileRaw) { newValue in
+                    _ = cemu_bridge_set_memory_profile(Int32(newValue)) // applies now if no game is running
+                }
+                Text((MemoryProfileSetting(rawValue: memoryProfileRaw) ?? .balanced).summary)
+                    .font(.system(size: 12))
+                    .foregroundColor(MuffinTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             // Memory headroom. If the JIT's memory reservation fails, the recompiler is switched
             // off and the interpreter runs, so the arena size shows whether the memory
             // entitlements were honoured on this device.
@@ -265,5 +287,42 @@ private struct CPUModeRow: View {
                 .fixedSize(horizontal: false, vertical: true)
 
         }
+    }
+}
+
+/// Settings > CPU > Memory profile. Each value changes real budgets in the core (see DeviceCaps::MemoryProfile in
+/// src/Common/DeviceCapabilities.h); pushed to the engine before every boot.
+enum MemoryProfileSetting: Int, CaseIterable, Identifiable {
+    case lowMemory = 0
+    case balanced = 1
+    case performance = 2
+
+    static let storageKey = "muffin.memory.profile"
+    static let defaultValue = MemoryProfileSetting.balanced
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .lowMemory: return "Low Memory"
+        case .balanced: return "Balanced"
+        case .performance: return "Performance"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .lowMemory:
+            return "Smaller GPU caches and earlier texture clean-up. For big games that close on their own: fewer out-of-memory closes, a little more stutter. Applies from the next game you start."
+        case .balanced:
+            return "Recommended. The memory budgets chosen for this device. Applies from the next game you start."
+        case .performance:
+            return "Keeps textures in memory longer and uploads in bigger chunks: less stutter, more memory in use. Watch for the game closing on its own on 4 GB devices. Applies from the next game you start."
+        }
+    }
+
+    static func applyToBridge() {
+        let raw = UserDefaults.standard.object(forKey: storageKey) as? Int ?? defaultValue.rawValue
+        _ = cemu_bridge_set_memory_profile(Int32(clamping: raw))
     }
 }

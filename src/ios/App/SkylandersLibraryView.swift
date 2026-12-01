@@ -4,6 +4,7 @@
 // Reached from Emulated Devices (top bar while a game runs, or Settings). Works on the
 // same emulated portal and the same figure folder as the slot-based screen there.
 
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -106,20 +107,25 @@ struct SkylandersLibraryView: View {
                 message = error.localizedDescription
             case .success(let urls):
                 guard !urls.isEmpty else { return }
-                var added = 0, existing = 0
-                var problems: [String] = []
-                for url in urls {
-                    switch SkylanderLibrary.importFigure(url) {
-                    case .imported(let file): added += 1; library.update(file)
-                    case .alreadyInLibrary: existing += 1
-                    case .rejected(let reason): problems.append(reason)
+                SkylanderLibrary.importInBackground(urls) { outcomes in
+                    var added = 0, existing = 0
+                    var problems: [String] = []
+                    for outcome in outcomes {
+                        switch outcome {
+                        case .imported: added += 1
+                        case .alreadyInLibrary: existing += 1
+                        case .rejected(let reason): problems.append(reason)
+                        }
                     }
+                    // one rescan (metadata only, cached, off the main thread) instead of a sort per file
+                    if added > 0 { library.reload() }
+                    var parts: [String] = []
+                    if added > 0 { parts.append("Imported \(added) figure\(added == 1 ? "" : "s").") }
+                    if existing > 0 { parts.append("\(existing) already in the library (kept as is).") }
+                    parts.append(contentsOf: problems.prefix(5))
+                    if problems.count > 5 { parts.append("…and \(problems.count - 5) more problems.") }
+                    message = parts.joined(separator: "\n")
                 }
-                var parts: [String] = []
-                if added > 0 { parts.append("Imported \(added) figure\(added == 1 ? "" : "s").") }
-                if existing > 0 { parts.append("\(existing) already in the library (kept as is).") }
-                parts.append(contentsOf: problems)
-                message = parts.joined(separator: "\n")
             }
         }
     }

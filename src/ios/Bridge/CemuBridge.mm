@@ -17,6 +17,7 @@
 #include "Common/precompiled.h"
 #include "audio/IAudioAPI.h"
 #include "audio/iOSAudioRecorder.h"
+#include "audio/iOSAudioAPI.h"
 #include <cxxabi.h>
 #include <typeinfo>
 #import "CemuBridge.h"
@@ -611,6 +612,7 @@ extern "C" void cemu_ios_assert_hit(void) {
 // through the synchronous checkpoint write, not cemuLog.
 namespace {
     std::atomic<bool> g_memWatchRunning{false};
+    std::atomic<uint32_t> g_memoryWarnings{0};
 
     // phys_footprint is what jetsam bills; resident_size undercounts.
     uint64_t cemu_mem_footprint_bytes() {
@@ -619,6 +621,17 @@ namespace {
         if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS)
             return 0;
         return (uint64_t)info.phys_footprint;
+    }
+
+    // Highest phys_footprint this process has reached (kernel-tracked), or 0 when this iOS doesn't report it.
+    uint64_t cemu_mem_peak_footprint_bytes() {
+        task_vm_info_data_t info{};
+        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS)
+            return 0;
+        if (count < TASK_VM_INFO_REV3_COUNT) // ledger_phys_footprint_peak arrived in revision 3
+            return 0;
+        return (uint64_t)info.ledger_phys_footprint_peak;
     }
 
     // Total address space the process has mapped or reserved. On iOS this can run out long before RAM does
@@ -754,16 +767,26 @@ const char* cemu_bridge_memory_headroom_summary(void) {
 
     // Reports what iOS actually granted, not which entitlements were requested; the JIT
     // arena size shows whether the recompiler got room to work.
-    char buf[256];
+    //
+    // "Left" is os_proc_available_memory(): how much more MuffinEMU may allocate before iOS closes it. It is
+    // not free RAM and not memory in use; read in the menus it is close to the app's whole limit (about
+    // 2.1 GB on a 4 GB iPhone 11), and it falls as a game fills memory. "In use" is phys_footprint, the figure
+    // iOS bills the app for.
+    const uint64_t foot = cemu_mem_footprint_bytes();
+    const uint64_t peak = cemu_mem_peak_footprint_bytes();
+    char buf[384];
+    int n = snprintf(buf, sizeof(buf), "%llu MB in use%s, %llu MB left before iOS closes the app (limit about %llu MB)",
+        (unsigned long long)(foot >> 20),
+        peak ? (" (peak " + std::to_string(peak >> 20) + " MB)").c_str() : "",
+        (unsigned long long)(avail >> 20),
+        (unsigned long long)((avail + foot) >> 20));
+    if (n < 0 || n >= (int)sizeof(buf)) n = (int)strlen(buf);
     if (arena == 0) {
-        snprintf(buf, sizeof(buf),
-            "%llu MB headroom - no JIT arena, so this launch is running the interpreter",
-            (unsigned long long)(avail / (1024ull * 1024ull)));
+        snprintf(buf + n, sizeof(buf) - n, ". No JIT arena, so this launch is running the interpreter");
     } else {
         // Reserved address space costs almost nothing; "in use" is what the process holds.
         const uint64_t used = (uint64_t)PPCRecompiler_getJitArenaUsed();
-        snprintf(buf, sizeof(buf), "%llu MB headroom - JIT arena %llu MB reserved, %llu MB in use%s",
-            (unsigned long long)(avail / (1024ull * 1024ull)),
+        snprintf(buf + n, sizeof(buf) - n, ". JIT arena %llu MB reserved, %llu MB in use%s",
             (unsigned long long)(arena / (1024ull * 1024ull)),
             (unsigned long long)(used / (1024ull * 1024ull)),
             arena < ((uint64_t)DeviceCaps::GetBudgets().jitArenaStartMB << 20) ? " (reduced - less room than the JIT asked for)" : "");
@@ -778,6 +801,34 @@ bool cemu_bridge_memory_status(unsigned long long* availableBytes, unsigned long
     if (availableBytes) *availableBytes = (unsigned long long)avail;
     if (footprintBytes) *footprintBytes = (unsigned long long)foot;
     return avail != 0 || foot != 0;
+}
+
+const char* cemu_bridge_memory_report_text(void) {
+    static thread_local std::string text;
+    unsigned long long avail = 0, foot = 0;
+    cemu_bridge_memory_status(&avail, &foot);
+    const uint64_t peak = cemu_mem_peak_footprint_bytes();
+    char line[320];
+    snprintf(line, sizeof(line), "Memory: %llu MB in use, peak %llu MB, %llu MB left (limit ~%llu MB), warnings %u",
+             foot >> 20, (unsigned long long)(peak >> 20), avail >> 20, (avail + foot) >> 20, g_memoryWarnings.load());
+    text = line;
+    auto& w = LatteWait::Get();
+    if (w.memStatsValid.load())
+    {
+        snprintf(line, sizeof(line), "\nGPU: %u MB (textures %u = %u MB, buffers %u MB, staging %u MB, readback %u MB), evicted %u",
+                 (unsigned)w.memDeviceMB.load(), (unsigned)w.memTextureCount.load(), (unsigned)w.memTextureMB.load(),
+                 (unsigned)w.memBufferCacheMB.load(), (unsigned)w.memStagingMB.load(), (unsigned)w.memReadbackMB.load(),
+                 (unsigned)w.texturesEvicted.load());
+        text += line;
+    }
+    const uint64_t arena = (uint64_t)PPCRecompiler_getJitArenaSize();
+    if (arena)
+    {
+        snprintf(line, sizeof(line), "\nJIT: %llu of %llu MB", (unsigned long long)(PPCRecompiler_getJitArenaUsed() >> 20),
+                 (unsigned long long)(arena >> 20));
+        text += line;
+    }
+    return text.c_str();
 }
 
 void cemu_bridge_memory_note(const char* tag) {
@@ -806,6 +857,11 @@ void cemu_bridge_start_memory_watchdog(void) {
                     unsigned long long avail = 0, foot = 0;
                     cemu_bridge_memory_status(&avail, &foot);
                     cemu_mem_write_line("WARNING - iOS is asking for memory back", avail, foot);
+                    // Give some back: the Metal renderer's next frame deletes textures it can rebuild from guest
+                    // memory (never render targets with unsaved contents unless memory is critical; see
+                    // MetalRenderer::UpdateMemoryStatsAndRelievePressure). Nothing touches save data.
+                    LatteWait::Get().evictionRequested.store(true);
+                    g_memoryWarnings.fetch_add(1);
                 }];
 
     cemu_bridge_memory_note("baseline at startup");
@@ -2885,6 +2941,70 @@ void cemu_bridge_set_pad_channels(int channels) {
 
 int cemu_bridge_pad_channels(void) {
     return (int)GetConfig().pad_channels;
+}
+
+// Skylanders portal speaker (Trap Team traps and villains). Off: the game's portal audio is dropped, as on a
+// portal without a speaker. On: it is mixed into the one output at portal_volume.
+void cemu_bridge_set_portal_speaker_enabled(bool enabled) {
+    IOSAudio::SetPortalSpeakerEnabled(enabled);
+    if (!enabled) {
+        std::unique_lock lock(g_audioMutex);
+        if (g_portalAudio) {
+            g_portalAudio->Stop();
+            g_portalAudio.reset();
+        }
+    }
+}
+
+bool cemu_bridge_portal_speaker_enabled(void) {
+    return IOSAudio::PortalSpeakerEnabled();
+}
+
+void cemu_bridge_set_portal_volume(int volume) {
+    GetConfig().portal_volume = std::clamp(volume, 0, 100);
+    std::shared_lock lock(g_audioMutex);
+    if (g_portalAudio)
+        g_portalAudio->SetVolume(GetConfig().portal_volume);
+}
+
+int cemu_bridge_portal_volume(void) {
+    return GetConfig().portal_volume;
+}
+
+// Audio diagnostics: what the single output is doing right now. Copy it; the pointer is per-thread.
+const char* cemu_bridge_audio_diagnostics_text(void) {
+    static thread_local std::string text;
+    text = IOSAudio::DiagnosticsText();
+    return text.c_str();
+}
+
+void cemu_bridge_audio_diagnostics_reset_peaks(void) {
+    IOSAudio::ResetPeaks();
+}
+
+// Settings > CPU > Memory profile. Budgets are sized per launch, so a change made while a game runs is kept
+// for the next one (returns false) rather than resizing caches under a running title.
+bool cemu_bridge_set_memory_profile(int profile) {
+    if (profile < 0 || profile > 2)
+        profile = 1;
+    if (CafeSystem::IsTitleRunning())
+        return false;
+    DeviceCaps::SetMemoryProfile((DeviceCaps::MemoryProfile)profile);
+    const auto& b = DeviceCaps::GetBudgets();
+    cemuLog_log(LogType::Force, "memory profile: {} (GPU buffer cache {} MB, staging {} MB, readback {} MB, eviction shift {:+d})",
+                DeviceCaps::MemoryProfileName((DeviceCaps::MemoryProfile)profile), b.bufferCacheBytes >> 20,
+                b.stagingChunkBytes >> 20, b.textureReadbackBytes >> 20, b.evictionShiftPercent);
+    return true;
+}
+
+int cemu_bridge_memory_profile(void) {
+    return (int)DeviceCaps::GetMemoryProfile();
+}
+
+void IOSHangReport_Write(const char* reason); // Core/IOSHangReport.cpp
+
+void cemu_bridge_write_hang_report(const char* reason) {
+    IOSHangReport_Write(reason);
 }
 
 void cemu_bridge_set_microphone_enabled(bool enabled) {

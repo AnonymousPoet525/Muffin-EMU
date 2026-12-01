@@ -16,6 +16,7 @@
 // On anything that is not iOS every budget is the long-standing upstream value.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -127,7 +128,22 @@ namespace DeviceCaps
 		uint64_t minBootHeadroomBytes = 0;                    // refuse to start a game with less room than this
 		bool multicoreViable = true;                          // three host threads for the emulated cores
 		uint32_t maxHostThreads = 3;                          // most host threads the emulated cores may use here (1 to 3)
+		int32_t evictionShiftPercent = 0;                     // memory profile: start texture eviction earlier (+) or later (-)
 	};
+
+	// The player's memory profile (Settings > CPU > Memory profile). Applied to the budgets below when a game starts;
+	// see SetMemoryProfile for when a change takes effect.
+	//   LowMemory:   smaller GPU buffer cache, staging and readback rings; texture eviction starts 10 points earlier.
+	//                For large games on 4 GB devices: fewer out-of-memory closes, more texture re-uploads.
+	//   Balanced:    the device tier's budgets unchanged (the default, and what every earlier build used).
+	//   Performance: a larger staging ring (fewer upload stalls) and eviction 5 points later, so textures stay
+	//                resident longer (fewer re-uploads, less stutter), at the cost of more memory in use.
+	enum class MemoryProfile : uint8_t { LowMemory = 0, Balanced = 1, Performance = 2 };
+
+	inline const char* MemoryProfileName(MemoryProfile p)
+	{
+		return p == MemoryProfile::LowMemory ? "low memory" : (p == MemoryProfile::Performance ? "performance" : "balanced");
+	}
 
 	// How far a tier's budgets may grow from the memory the process really has. The tier's own
 	// values are the floor (scale 1, nothing ever drops below them); the scale rises as the
@@ -151,7 +167,7 @@ namespace DeviceCaps
 		return (uint32_t)std::min<uint64_t>(maxPercent, std::max<uint64_t>(100, percent));
 	}
 
-	inline Budgets ComputeBudgets(const Info& info)
+	inline Budgets ComputeBudgets(const Info& info, MemoryProfile profile = MemoryProfile::Balanced)
 	{
 		Budgets b;
 #if CEMU_DEVICECAPS_IOS
@@ -194,13 +210,27 @@ namespace DeviceCaps
 		// The cache is one MTLBuffer, so it cannot be larger than the device's maximum buffer.
 		if (info.maxBufferLength != 0)
 			b.bufferCacheBytes = std::min<uint64_t>(b.bufferCacheBytes, std::max<uint64_t>(64 * MB, info.maxBufferLength));
+		// The memory profile, on top of the tier. Applied before the boot-headroom check below, so Low Memory also
+		// lets a game start with less free memory.
+		if (profile == MemoryProfile::LowMemory)
+		{
+			b.bufferCacheBytes = std::max<uint64_t>(64 * MB, b.bufferCacheBytes * 3 / 4 / (16 * MB) * (16 * MB));
+			b.stagingChunkBytes = std::max<uint64_t>(8 * MB, b.stagingChunkBytes / 2);
+			b.textureReadbackBytes = std::max<uint64_t>(16 * MB, b.textureReadbackBytes / 2);
+			b.evictionShiftPercent = 10;
+		}
+		else if (profile == MemoryProfile::Performance)
+		{
+			b.stagingChunkBytes = std::min<uint64_t>(b.stagingChunkBytes * 2, 64 * MB);
+			b.evictionShiftPercent = -5;
+		}
 		// The emulated console has three cores; a mode with N host threads needs N performance cores.
 		const uint32_t hostCores = info.perfCores != 0 ? info.perfCores : info.logicalCores;
 		b.maxHostThreads = !b.multicoreViable ? 1u : (hostCores != 0 ? std::min<uint32_t>(3u, std::max<uint32_t>(1u, hostCores)) : 3u);
 		b.multicoreViable = b.maxHostThreads >= 3;
 		// The cache, the first staging chunk and room for the guest's own working set. Sized from the
 		// floor values, so scaling up never makes a game refuse to start where it started before.
-		b.minBootHeadroomBytes = std::min<uint64_t>(b.bufferCacheBytes, floorCache) + floorStaging + 192 * MB;
+		b.minBootHeadroomBytes = std::min<uint64_t>(b.bufferCacheBytes, floorCache) + std::min<uint64_t>(b.stagingChunkBytes, floorStaging) + 192 * MB;
 #endif
 		return b;
 	}
@@ -217,8 +247,9 @@ namespace DeviceCaps
 	{
 		constexpr uint64_t MB = 1024ull * 1024ull;
 		const bool small = startAvailable < 1536 * MB;
-		const uint64_t lowPercent = small ? 45 : 35;
-		const uint64_t criticalPercent = small ? 25 : 20;
+		const int64_t shift = b.evictionShiftPercent;
+		const uint64_t lowPercent = (uint64_t)std::clamp<int64_t>((small ? 45 : 35) + shift, 15, 70);
+		const uint64_t criticalPercent = (uint64_t)std::clamp<int64_t>((small ? 25 : 20) + shift / 2, 10, 45);
 		lowMark = std::max<uint64_t>(startAvailable * lowPercent / 100, std::min<uint64_t>(b.evictLowFloorBytes, startAvailable / 2));
 		criticalMark = std::max<uint64_t>(startAvailable * criticalPercent / 100, std::min<uint64_t>(b.evictCriticalFloorBytes, startAvailable * 30 / 100));
 		return small;
@@ -302,10 +333,31 @@ namespace DeviceCaps
 		return detail::Storage();
 	}
 
+	namespace detail
+	{
+		inline std::atomic<uint8_t>& ProfileStorage()
+		{
+			static std::atomic<uint8_t> s_profile{(uint8_t)MemoryProfile::Balanced};
+			return s_profile;
+		}
+	}
+
+	// Set by the bridge before a game starts. The buffer cache, staging ring and JIT arena are sized once per launch
+	// from GetBudgets(), so the bridge only calls this while no title is running; the eviction marks are re-read
+	// every frame and follow at once.
+	inline void SetMemoryProfile(MemoryProfile p) { detail::ProfileStorage().store((uint8_t)p); }
+	inline MemoryProfile GetMemoryProfile() { return (MemoryProfile)detail::ProfileStorage().load(); }
+
 	inline const Budgets& GetBudgets()
 	{
-		static const Budgets s_budgets = ComputeBudgets(Get());
-		return s_budgets;
+		// one set per profile, each computed once from the published device info
+		static const Budgets s_budgets[3] = {
+			ComputeBudgets(Get(), MemoryProfile::LowMemory),
+			ComputeBudgets(Get(), MemoryProfile::Balanced),
+			ComputeBudgets(Get(), MemoryProfile::Performance),
+		};
+		const uint8_t p = detail::ProfileStorage().load();
+		return s_budgets[p < 3 ? p : 1];
 	}
 
 	// The one line every device log starts with, so reports from different devices compare.

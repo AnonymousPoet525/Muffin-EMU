@@ -6,6 +6,7 @@
 // InfinityCatalog.cpp); this file only presents them and connects a choice to the real
 // emulated portal/base through the same bridge calls the slot screens use.
 
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -66,10 +67,12 @@ enum ToysImport {
     /// Imports picked files and every file inside picked folders. Files are told apart by
     /// size and content, never by extension: 1024 bytes go to the Skylanders library, 320
     /// to the Disney Infinity library, everything else is skipped. Originals are copied,
-    /// never moved or changed.
+    /// never moved or changed. Reads each library once for duplicate checks (see FigureContentIndex);
+    /// call off the main thread, or use runInBackground.
     static func run(_ urls: [URL]) -> Summary {
         var summary = Summary()
         var files: [URL] = []
+        var indexes = Indexes()
         for url in urls {
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -79,28 +82,55 @@ enum ToysImport {
                 while let child = walker?.nextObject() as? URL {
                     if (try? child.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { files.append(child) }
                 }
-                for file in files { summary.add(importOne(file)) }
+                for file in files { summary.add(importOne(file, &indexes)) }
                 files.removeAll()
             } else {
-                summary.add(importOne(url))
+                summary.add(importOne(url, &indexes))
             }
         }
         return summary
     }
 
+    /// Imports on a background queue (a folder of a thousand figures must not freeze the app) and hands the
+    /// summary back on the main queue.
+    static func runInBackground(_ urls: [URL], completion: @escaping (Summary) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let summary = run(urls)
+            DispatchQueue.main.async { completion(summary) }
+        }
+    }
+
+    /// Each library's index is built the first time that library is needed in this batch.
+    fileprivate struct Indexes {
+        private var skylanders: FigureContentIndex?
+        private var infinity: FigureContentIndex?
+        mutating func forSkylanders() -> FigureContentIndex {
+            if let skylanders { return skylanders }
+            let index = SkylanderLibrary.contentIndex()
+            skylanders = index
+            return index
+        }
+        mutating func forInfinity() -> FigureContentIndex {
+            if let infinity { return infinity }
+            let index = InfinityLibrary.contentIndex()
+            infinity = index
+            return index
+        }
+    }
+
     fileprivate enum Outcome { case skylanders, infinity, existing, skipped, problem(String) }
 
-    fileprivate static func importOne(_ url: URL) -> Outcome {
+    fileprivate static func importOne(_ url: URL, _ indexes: inout Indexes) -> Outcome {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size == 1024 || (size > 1024 && url.pathExtension.lowercased() == "sky") {
-            switch SkylanderLibrary.importFigure(url) {
+            switch SkylanderLibrary.importFigure(url, index: indexes.forSkylanders()) {
             case .imported: return .skylanders
             case .alreadyInLibrary: return .existing
             case .rejected(let reason): return .problem(reason)
             }
         }
         if size == 320 {
-            switch InfinityLibrary.importFigure(url) {
+            switch InfinityLibrary.importFigure(url, index: indexes.forInfinity()) {
             case .imported: return .infinity
             case .alreadyInLibrary: return .existing
             case .rejected(let reason): return .problem(reason)
@@ -411,15 +441,19 @@ private struct SkylanderCatalogRow: View {
     private func importDump() {
         DocumentImport.present(contentTypes: [.item]) { result in
             guard case .success(let urls) = result, let url = urls.first else { return }
-            switch SkylanderLibrary.importFigure(url) {
-            case .imported(let file), .alreadyInLibrary(let file):
-                let info = SkylanderFigureInfo.inspect(file)
-                library.update(file)
-                if info.figureID != figure.id || info.variant != figure.variant {
-                    message = "Imported, but that file is \(info.displayName) (ID \(info.figureID), variant \(String(format: "%04X", info.variant))), not \(figure.name). It is in your library under its own name."
+            SkylanderLibrary.importInBackground([url]) { outcomes in
+                switch outcomes.first {
+                case .imported(let file), .alreadyInLibrary(let file):
+                    let info = SkylanderFigureInfo.inspect(file)
+                    library.update(file)
+                    if info.figureID != figure.id || info.variant != figure.variant {
+                        message = "Imported, but that file is \(info.displayName) (ID \(info.figureID), variant \(String(format: "%04X", info.variant))), not \(figure.name). It is in your library under its own name."
+                    }
+                case .rejected(let reason):
+                    message = reason
+                case nil:
+                    break
                 }
-            case .rejected(let reason):
-                message = reason
             }
         }
     }
@@ -496,18 +530,20 @@ final class InfinityLibrary: ObservableObject {
         }
     }
 
-    static func importFigure(_ source: URL) -> SkylanderLibrary.ImportOutcome {
+    /// Exact-content index of the Disney Infinity library (320-byte files only), for duplicate checks.
+    static func contentIndex() -> FigureContentIndex {
+        FigureContentIndex(root: root) { _, size in size == 320 }
+    }
+
+    /// Pass one `index` for a whole batch (see SkylanderLibrary.importFigure). Call off the main thread.
+    static func importFigure(_ source: URL, index: FigureContentIndex? = nil) -> SkylanderLibrary.ImportOutcome {
         let accessing = source.startAccessingSecurityScopedResource()
         defer { if accessing { source.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: source), data.count == 320 else {
             return .rejected("\(source.lastPathComponent) is not a 320-byte Disney Infinity dump.")
         }
-        if let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
-            for case let url as URL in walker {
-                if url.lastPathComponent == "Backups" { walker.skipDescendants(); continue }
-                if (try? Data(contentsOf: url)) == data { return .alreadyInLibrary(url) }
-            }
-        }
+        let index = index ?? contentIndex()
+        if let existing = index.existing(data) { return .alreadyInLibrary(existing) }
         guard let destination = EmulatedFigureStore.newFileURL(for: .infinity, name: source.deletingPathExtension().lastPathComponent) else {
             return .rejected("Couldn't create a folder for \(source.lastPathComponent).")
         }
@@ -519,6 +555,7 @@ final class InfinityLibrary: ObservableObject {
             try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
             return .rejected("\(source.lastPathComponent): \(info.error ?? "not a Disney Infinity figure.")")
         }
+        index.add(data, at: destination)
         return .imported(destination)
     }
 }
@@ -817,6 +854,7 @@ struct ToysGamePickerView: View {
 struct ToysToLifeEntrySection: View {
     let context: ToysToLifeContext
     @State private var message: String?
+    @State private var importing = false
 
     var body: some View {
         Section {
@@ -839,14 +877,27 @@ struct ToysToLifeEntrySection: View {
             Button {
                 DocumentImport.present(contentTypes: [.item, .folder], allowsMultipleSelection: true) { result in
                     switch result {
-                    case .success(let urls) where !urls.isEmpty: message = ToysImport.run(urls).text
+                    case .success(let urls) where !urls.isEmpty:
+                        importing = true
+                        ToysImport.runInBackground(urls) { summary in
+                            importing = false
+                            message = summary.text
+                        }
                     case .failure(let error): message = error.localizedDescription
                     default: break
                     }
                 }
             } label: {
-                Label("Import Figures or Folders…", systemImage: "square.and.arrow.down")
+                if importing {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Importing…")
+                    }
+                } else {
+                    Label("Import Figures or Folders…", systemImage: "square.and.arrow.down")
+                }
             }
+            .disabled(importing)
         } header: {
             Text("Toys-to-Life")
         } footer: {

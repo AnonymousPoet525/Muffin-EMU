@@ -336,35 +336,47 @@ private struct EmulatedDeviceSlotsSection: View {
             switch result {
             case .success(let urls):
                 guard let source = urls.first else { return }
-                let imported: URL?
-                if device == .skylanders {
-                    // Match by content, not file name: two different crystals or traps that
-                    // share a file name must never be mistaken for each other.
-                    let root = EmulatedFigureStore.directory(for: device).resolvingSymlinksInPath().path + "/"
-                    if source.resolvingSymlinksInPath().path.hasPrefix(root) {
-                        imported = source
-                    } else {
-                        switch SkylanderLibrary.importFigure(source) {
-                        case .imported(let url), .alreadyInLibrary(let url): imported = url
-                        case .rejected(let reason): errorMessage = reason; return
+                let device = self.device
+                // The duplicate check reads the library (a thousand small files is a noticeable pause on an
+                // iPhone 11), so the copy happens off the main thread; loading into the slot happens back on it.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let imported: URL?
+                    var rejection: String?
+                    if device == .skylanders {
+                        // Match by content, not file name: two different crystals or traps that
+                        // share a file name must never be mistaken for each other.
+                        let root = EmulatedFigureStore.directory(for: device).resolvingSymlinksInPath().path + "/"
+                        if source.resolvingSymlinksInPath().path.hasPrefix(root) {
+                            imported = source
+                        } else {
+                            switch SkylanderLibrary.importFigure(source) {
+                            case .imported(let url), .alreadyInLibrary(let url): imported = url
+                            case .rejected(let reason): imported = nil; rejection = reason
+                            }
                         }
+                    } else if device == .infinity,
+                              !source.resolvingSymlinksInPath().path.hasPrefix(EmulatedFigureStore.directory(for: device).resolvingSymlinksInPath().path + "/") {
+                        switch InfinityLibrary.importFigure(source) {
+                        case .imported(let url), .alreadyInLibrary(let url): imported = url
+                        case .rejected(let reason): imported = nil; rejection = reason
+                        }
+                    } else {
+                        imported = EmulatedFigureStore.importFile(source, device: device)
                     }
-                } else if device == .infinity,
-                          !source.resolvingSymlinksInPath().path.hasPrefix(EmulatedFigureStore.directory(for: device).resolvingSymlinksInPath().path + "/") {
-                    switch InfinityLibrary.importFigure(source) {
-                    case .imported(let url), .alreadyInLibrary(let url): imported = url
-                    case .rejected(let reason): errorMessage = reason; return
+                    DispatchQueue.main.async {
+                        if let rejection {
+                            errorMessage = rejection
+                            return
+                        }
+                        guard let file = imported else {
+                            errorMessage = "Couldn't copy that file into Documents/Emulated Devices."
+                            return
+                        }
+                        let error = file.path.withCString { cemu_bridge_usb_device_load(device.bridgeDevice, Int32(slot), $0) }
+                        errorMessage = error.map { String(cString: $0) }
+                        refresh()
                     }
-                } else {
-                    imported = EmulatedFigureStore.importFile(source, device: device)
                 }
-                guard let file = imported else {
-                    errorMessage = "Couldn't copy that file into Documents/Emulated Devices."
-                    return
-                }
-                let error = file.path.withCString { cemu_bridge_usb_device_load(device.bridgeDevice, Int32(slot), $0) }
-                errorMessage = error.map { String(cString: $0) }
-                refresh()
             case .failure(let error):
                 errorMessage = error.localizedDescription
             }

@@ -1634,18 +1634,8 @@ class GameManager: ObservableObject {
             // a change made in Settings during a previous session actually reach a fresh
             // launch. Defaults match AudioSettingsSection.swift/CemuConfig.h: TV on,
             // GamePad off, both stereo, both at 50.
-            cemu_bridge_set_tv_audio_enabled(
-                UserDefaults.standard.object(forKey: AudioSettings.tvEnabledKey) as? Bool ?? AudioSettings.defaultTvEnabled)
-            cemu_bridge_set_tv_volume(
-                Int32(clamping: UserDefaults.standard.object(forKey: AudioSettings.tvVolumeKey) as? Int ?? AudioSettings.defaultTvVolume))
-            cemu_bridge_set_tv_channels(
-                Int32(clamping: UserDefaults.standard.object(forKey: AudioSettings.tvChannelsKey) as? Int ?? AudioSettings.defaultTvChannels))
-            cemu_bridge_set_pad_audio_enabled(
-                UserDefaults.standard.object(forKey: AudioSettings.padEnabledKey) as? Bool ?? AudioSettings.defaultPadEnabled)
-            cemu_bridge_set_pad_volume(
-                Int32(clamping: UserDefaults.standard.object(forKey: AudioSettings.padVolumeKey) as? Int ?? AudioSettings.defaultPadVolume))
-            cemu_bridge_set_pad_channels(
-                Int32(clamping: UserDefaults.standard.object(forKey: AudioSettings.padChannelsKey) as? Int ?? AudioSettings.defaultPadChannels))
+            AudioSettings.applyToBridge()
+            MemoryProfileSetting.applyToBridge() // before boot: budgets are sized per launch
             // Mic input, same "sync from UserDefaults before boot" reason - mic.cpp only
             // reads microphone_enabled/input_volume the moment a title calls MICInit, which
             // can happen any time after boot, not just here, so this is what makes a change

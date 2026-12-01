@@ -42,11 +42,45 @@ private struct NativeOverlaySnapshot: Equatable {
         snapshot.notificationPosition = ScreenPosition(rawValue: Int(cemu_bridge_notification_position())) ?? .disabled
         snapshot.notificationColor = Int(cemu_bridge_notification_text_color())
         snapshot.notificationScale = Int(cemu_bridge_notification_text_scale())
+        let diagnostics = UserDefaults.standard.bool(forKey: OverlaySettings.diagnosticsKey)
+        if diagnostics && snapshot.statsPosition == .disabled {
+            snapshot.statsPosition = .topLeft
+        }
         guard snapshot.statsPosition != .disabled || snapshot.notificationPosition != .disabled else {
             return snapshot
         }
         snapshot.parse(String(cString: cemu_bridge_native_overlay_text()))
+        if diagnostics {
+            snapshot.stats += diagnosticLines()
+            // Every 15 s, a hang report in the log (threads, GPU, network, Infinity Base): the evidence for a
+            // "stuck on the loading screen" report. Cheap: a few dozen log lines.
+            let now = Date()
+            if now.timeIntervalSince(lastHangReport) >= 15 {
+                lastHangReport = now
+                cemu_bridge_write_hang_report("diagnostics overlay, every 15 s")
+            }
+        }
         return snapshot
+    }
+
+    private static var lastHangReport = Date()
+
+    /// Settings > Performance Overlay > Diagnostics. Read from the app's own counters, not the core's overlay.
+    private static func diagnosticLines() -> [String] {
+        let heat: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: heat = "nominal"
+        case .fair: heat = "fair"
+        case .serious: heat = "serious (iOS is limiting speed)"
+        case .critical: heat = "critical"
+        @unknown default: heat = "unknown"
+        }
+        let fps = Int(cemu_bridge_get_fps().rounded())
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled ? " · Low Power Mode" : ""
+        var lines = ["Game \(fps) FPS · heat \(heat)\(lowPower)"]
+        lines += String(cString: cemu_bridge_memory_report_text()).split(separator: "\n").map(String.init)
+        lines += String(cString: cemu_bridge_audio_diagnostics_text()).split(separator: "\n").map(String.init)
+        return lines
     }
 
     /// The text is the stats lines (separated by newlines), then each notification after a

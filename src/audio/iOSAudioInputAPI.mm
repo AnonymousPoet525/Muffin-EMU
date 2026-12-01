@@ -52,7 +52,14 @@ IOSAudioInputAPI::IOSAudioInputAPI(uint32 samplerate,
         disposeAudioUnitOnError();
         throw std::runtime_error("can't enable iOS microphone input");
     }
-    
+    // Capture only. Left enabled, this unit's output element would be a second output unit beside the game's.
+    UInt32 disableOutput = 0;
+    if (AudioUnitSetProperty(m_audioUnit, kAudioOutputUnitProperty_EnableIO,
+                             kAudioUnitScope_Output, 0, &disableOutput, sizeof(disableOutput)) != noErr) {
+        disposeAudioUnitOnError();
+        throw std::runtime_error("can't disable output on the iOS microphone unit");
+    }
+
     const uint32 bytesPerSample = bits_per_sample / 8;
     
     AudioStreamBasicDescription format{};
@@ -140,8 +147,12 @@ void IOSAudioInputAPI::ConfigureSession(uint32 samplerate, uint32 samplesPerBloc
                          AVAudioSessionCategoryOptionDefaultToSpeaker |
                          AVAudioSessionCategoryOptionAllowBluetoothA2DP
                    error:&error];
-    [session setPreferredSampleRate:samplerate error:&error];
-    [session setPreferredIOBufferDuration:(double)samplesPerBlock / samplerate error:&error];
+    // The session is shared with game output: asking for the mic's 32 kHz here would pull the whole route
+    // (speaker included) down to it on hardware that honours the request. Keep the output engine's hints
+    // (iOSAudioAPI.mm); RemoteIO converts the captured audio to the 32 kHz format set on the unit.
+    (void)samplerate; (void)samplesPerBlock;
+    [session setPreferredSampleRate:48000 error:nil];
+    [session setPreferredIOBufferDuration:0.010 error:nil];
     [session setActive:YES error:&error];
 }
 

@@ -45,6 +45,27 @@ enum AudioSettings {
 
     static let inputVolumeKey = "muffin.audio.inputVolume"
     static let defaultInputVolume = 50
+
+    /// The Skylanders Trap Team portal's own speaker (trapped villains, trap sounds). Off by default: on real
+    /// hardware it is a second speaker, and on a phone it plays from the same speaker as the game.
+    static let portalSpeakerKey = "muffin.audio.portalSpeaker"
+    static let defaultPortalSpeaker = false
+
+    static let portalVolumeKey = "muffin.audio.portalVolume"
+    static let defaultPortalVolume = 50
+
+    /// Pushes the stored audio settings to the engine (before each boot; see GameManager).
+    static func applyToBridge() {
+        let d = UserDefaults.standard
+        cemu_bridge_set_tv_audio_enabled(d.object(forKey: tvEnabledKey) as? Bool ?? defaultTvEnabled)
+        cemu_bridge_set_tv_volume(Int32(clamping: d.object(forKey: tvVolumeKey) as? Int ?? defaultTvVolume))
+        cemu_bridge_set_tv_channels(Int32(clamping: d.object(forKey: tvChannelsKey) as? Int ?? defaultTvChannels))
+        cemu_bridge_set_pad_audio_enabled(d.object(forKey: padEnabledKey) as? Bool ?? defaultPadEnabled)
+        cemu_bridge_set_pad_volume(Int32(clamping: d.object(forKey: padVolumeKey) as? Int ?? defaultPadVolume))
+        cemu_bridge_set_pad_channels(Int32(clamping: d.object(forKey: padChannelsKey) as? Int ?? defaultPadChannels))
+        cemu_bridge_set_portal_speaker_enabled(d.object(forKey: portalSpeakerKey) as? Bool ?? defaultPortalSpeaker)
+        cemu_bridge_set_portal_volume(Int32(clamping: d.object(forKey: portalVolumeKey) as? Int ?? defaultPortalVolume))
+    }
 }
 
 /// TV and GamePad output audio (on/off, volume, channel layout for each) and the GamePad
@@ -58,6 +79,9 @@ struct AudioSettingsSection: View {
     @AppStorage(AudioSettings.padEnabledKey) private var padEnabled = AudioSettings.defaultPadEnabled
     @AppStorage(AudioSettings.padVolumeKey) private var padVolume = AudioSettings.defaultPadVolume
     @AppStorage(AudioSettings.padChannelsKey) private var padChannelsRaw = AudioSettings.defaultPadChannels
+
+    @AppStorage(AudioSettings.portalSpeakerKey) private var portalSpeaker = AudioSettings.defaultPortalSpeaker
+    @AppStorage(AudioSettings.portalVolumeKey) private var portalVolume = AudioSettings.defaultPortalVolume
 
     @AppStorage(AudioSettings.microphoneEnabledKey) private var microphoneEnabled = AudioSettings.defaultMicrophoneEnabled
     @AppStorage(AudioSettings.inputVolumeKey) private var inputVolume = AudioSettings.defaultInputVolume
@@ -88,6 +112,7 @@ struct AudioSettingsSection: View {
             MenuMusicSettingsGroup()
             tvGroup
             padGroup
+            portalGroup
             microphoneGroup
         } header: {
             SettingsSectionHeader("Audio", icon: "speaker.wave.2", accent: .io)
@@ -131,10 +156,44 @@ struct AudioSettingsSection: View {
         }
     }
 
+    @ViewBuilder private var portalGroup: some View {
+        Toggle(isOn: $portalSpeaker) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Portal speaker")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Text("Skylanders Trap Team portal sounds, such as trapped villains talking. They play through this \(deviceName)'s speaker along with the game.")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(MuffinTheme.accentText)
+        .onChange(of: portalSpeaker) { newValue in
+            cemu_bridge_set_portal_speaker_enabled(newValue)
+        }
+
+        if portalSpeaker {
+            volumeRow(label: "Portal speaker volume", volume: $portalVolume) { newValue in
+                cemu_bridge_set_portal_volume(Int32(newValue))
+            }
+        }
+    }
+
     @ViewBuilder private var padGroup: some View {
         Toggle(isOn: $padEnabled) {
-            Text("GamePad audio")
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("GamePad audio")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                if padEnabled && tvEnabled {
+                    // Both tracks come out of one speaker here. Most games send the GamePad a copy of the TV
+                    // sound; the engine measures that on every audio frame and skips those copies (ax_out.cpp),
+                    // so only sound the GamePad gets on its own is added.
+                    Text("Both play through this \(deviceName). When a game sends the GamePad a copy of the TV sound, the copy is skipped so it isn't heard twice; sounds only the GamePad gets still play.")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .tint(MuffinTheme.accentText)
         .onChange(of: padEnabled) { newValue in

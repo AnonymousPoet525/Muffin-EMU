@@ -17,6 +17,7 @@ std::shared_mutex g_audioMutex;
 AudioAPIPtr g_tvAudio;
 AudioAPIPtr g_padAudio;
 AudioAPIPtr g_portalAudio;
+AudioMirrorStats g_audioMirrorStats;
 std::atomic_int32_t g_padVolume = 0;
 
 uint32 IAudioAPI::s_audioDelay = 2;
@@ -110,6 +111,15 @@ bool IAudioAPI::IsAudioAPIAvailable(AudioAPI api)
 	return false;
 }
 
+bool IAudioAPI::IsAudioTypeWanted(AudioType type)
+{
+#if BOOST_OS_IOS
+	if (type == Portal)
+		return IOSAudio::PortalSpeakerEnabled();
+#endif
+	return true;
+}
+
 AudioAPIPtr IAudioAPI::CreateDeviceFromConfig(AudioType type, sint32 rate, sint32 samples_per_block, sint32 bits_per_sample)
 {
 	sint32 channels = CemuConfig::AudioChannelsToNChannels(AudioTypeToChannels(type));
@@ -121,6 +131,22 @@ AudioAPIPtr IAudioAPI::CreateDeviceFromConfig(AudioType type, sint32 rate, sint3
     AudioAPIPtr audioAPIDev;
 
     auto& config = GetConfig();
+
+#if BOOST_OS_IOS
+    // iOS has one output route and one output engine (iOSAudioAPI.mm), so device names mean nothing here: a
+    // settings file without a TVDevice entry must not silence the game. The portal speaker is the exception:
+    // it is a separate speaker on real hardware and plays through the phone only when the player turns it on.
+    if (type == Portal && !IOSAudio::PortalSpeakerEnabled())
+        return {};
+    {
+        const auto kind = type == TV ? muffin_audio::StreamKind::TV
+                        : type == Gamepad ? muffin_audio::StreamKind::GamePad
+                        : muffin_audio::StreamKind::Portal;
+        AudioAPIPtr dev = std::make_unique<IOSAudioAPI>(rate, channels, samples_per_block, bits_per_sample, kind);
+        dev->SetVolume(GetVolumeFromType(type));
+        return dev;
+    }
+#endif
 
     const auto audio_api = (IAudioAPI::AudioAPI)config.audio_api;
     auto selectedDevice = GetDeviceFromType(type);

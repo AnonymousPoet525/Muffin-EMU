@@ -10,9 +10,16 @@
 #include <mach/mach_host.h>
 #include <mach/kern_return.h>
 
-// borrowed from https://en.wikichip.org/wiki/resident_set_size#OS_X
+// phys_footprint: what the system charges the process for (and what Activity Monitor and iOS's memory limit
+// use). resident_size leaves out compressed memory and most GPU/IOSurface allocations, which on iOS can be the
+// bulk of an emulator's memory, so the overlay's RAM line could show a fraction of the number that gets the app
+// closed. resident_size remains the fallback for kernels that don't report the footprint.
 uint64 QueryRamUsage()
 {
+	task_vm_info_data_t vmInfo{};
+	mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &vmCount) == KERN_SUCCESS && vmCount >= TASK_VM_INFO_REV1_COUNT)
+		return vmInfo.phys_footprint;
 	mach_task_basic_info info;
 	mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
 	if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)

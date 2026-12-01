@@ -403,6 +403,26 @@ void _curl_set_default_parameters(CURL_t* curl)
 
 	curl_easy_setopt(curl->curl, CURLOPT_CLOSESOCKETFUNCTION, curl_closesocket);
 	curl_easy_setopt(curl->curl, CURLOPT_CLOSESOCKETDATA, nullptr);
+
+	// Give up on servers that never answer. Many of the services Wii U games call are gone; libcurl's own default
+	// has no limit, and curl_easy_perform holds the calling guest thread until it returns, so a request to a host
+	// that accepts the connection and then stays silent froze that game thread for good (an endless loading screen).
+	// The game's own CURLOPT_TIMEOUT / CONNECTTIMEOUT, when it sets them, still apply on top of these.
+	curl_easy_setopt(curl->curl, CURLOPT_CONNECTTIMEOUT, 20L);
+	curl_easy_setopt(curl->curl, CURLOPT_LOW_SPEED_LIMIT, 1L);   // fewer than 1 byte/s...
+	curl_easy_setopt(curl->curl, CURLOPT_LOW_SPEED_TIME, 45L);   // ...for 45 s aborts the transfer
+}
+
+// For the hang report (iOS bridge): requests the title started, finished, and still waiting on the network.
+static std::atomic<uint32> s_curlPerformStarted{0}, s_curlPerformFinished{0};
+static std::atomic<sint32> s_curlPerformInFlight{0}, s_curlLastResult{-1};
+
+void nlibcurl_GetStats(uint32& started, uint32& finished, sint32& inFlight, sint32& lastResult)
+{
+	started = s_curlPerformStarted.load();
+	finished = s_curlPerformFinished.load();
+	inFlight = s_curlPerformInFlight.load();
+	lastResult = s_curlLastResult.load();
 }
 
 void _curl_sync_parameters(CURL_t* curl)
@@ -1350,7 +1370,12 @@ WU_CURLcode curl_easy_perform(CURL_t* curl)
 		curl->isDirty = false;
 		_curl_sync_parameters(curl);
 	}
+	s_curlPerformStarted.fetch_add(1);
+	s_curlPerformInFlight.fetch_add(1);
 	const uint32 result = SendOrderToWorker(curl, QueueOrder_Perform);
+	s_curlPerformInFlight.fetch_sub(1);
+	s_curlPerformFinished.fetch_add(1);
+	s_curlLastResult.store((sint32)result);
 	return static_cast<WU_CURLcode>(result);
 }
 

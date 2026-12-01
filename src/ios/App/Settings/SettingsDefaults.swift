@@ -141,6 +141,9 @@ enum SettingsDefaults {
         cemu_bridge_set_pad_audio_enabled(AudioSettings.defaultPadEnabled)
         cemu_bridge_set_pad_volume(Int32(AudioSettings.defaultPadVolume))
         cemu_bridge_set_pad_channels(Int32(AudioSettings.defaultPadChannels))
+        cemu_bridge_set_portal_speaker_enabled(AudioSettings.defaultPortalSpeaker)
+        cemu_bridge_set_portal_volume(Int32(AudioSettings.defaultPortalVolume))
+        _ = cemu_bridge_set_memory_profile(Int32(MemoryProfileSetting.defaultValue.rawValue))
         cemu_bridge_set_microphone_enabled(AudioSettings.defaultMicrophoneEnabled)
         cemu_bridge_set_input_volume(Int32(AudioSettings.defaultInputVolume))
 

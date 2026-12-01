@@ -925,6 +925,39 @@ int cemu_bridge_pad_volume(void);
 void cemu_bridge_set_pad_channels(int channels);
 int cemu_bridge_pad_channels(void);
 
+/// Skylanders portal speaker: the Trap Team portal's own small speaker (trapped villains' voices and some
+/// trap sounds), which Trap Team, SuperChargers and Imaginators stream to the portal. Off by default: on real
+/// hardware it is a separate speaker, and on a phone it plays from the same speaker as the TV mix. Turning it
+/// off also drops a portal stream that is already playing. Applies immediately.
+void cemu_bridge_set_portal_speaker_enabled(bool enabled);
+bool cemu_bridge_portal_speaker_enabled(void);
+
+/// Portal speaker level, 0-100, 50 = the game's own level. Applies on the next buffer.
+void cemu_bridge_set_portal_volume(int volume);
+int cemu_bridge_portal_volume(void);
+
+/// Audio diagnostics for the overlay and the log, one fact per line: the negotiated output (sample rate,
+/// channels, I/O buffer, route), how many output units exist (always 0 or 1), the mix's peak/limiter/clipping
+/// counters, and for every stream (TV, GamePad, Portal) its format, queued audio, overruns, underruns,
+/// latency trims, input peak, samples that arrived already clipped, DC offset and volume. The counters are
+/// always kept (a few atomic adds per buffer); building this text is the only cost of showing it. Copy it;
+/// the pointer is per-thread.
+const char* cemu_bridge_audio_diagnostics_text(void);
+/// Restarts the peak meters shown above (counters are kept).
+void cemu_bridge_audio_diagnostics_reset_peaks(void);
+
+/// Writes a hang report to the log: every guest thread (state, priority, IP/LR, the queue it waits on, name),
+/// what the GPU thread is doing and how many frames were presented, network requests started/finished/still
+/// waiting on a server, Infinity Base commands and unread replies, and the TV/GamePad mirror counts. Tells a
+/// game that is still loading from one that is stuck. No-op with no title running. `reason` may be NULL.
+void cemu_bridge_write_hang_report(const char* reason);
+
+/// Memory profile: 0 = Low Memory, 1 = Balanced (default), 2 = Performance (DeviceCaps::MemoryProfile in
+/// Common/DeviceCapabilities.h). Sets the GPU buffer cache, staging and readback sizes and how early textures
+/// are evicted. Only applied while no title runs (returns false otherwise; push it again before the next boot).
+bool cemu_bridge_set_memory_profile(int profile);
+int cemu_bridge_memory_profile(void);
+
 /// Whether a title's request to open the GamePad microphone (MICInit, mic.cpp) is honoured.
 /// Gates mic_isConnected() before anything else about the mic - off means a title's MICInit
 /// call fails with NOT_CONNECTED and IOSAudioInputAPI is never even constructed, the same way
@@ -1144,6 +1177,12 @@ const char* cemu_bridge_device_report(void);
 /// Note this is NOT free system RAM. A device can have a gigabyte free and still
 /// kill this process, and that gap is the whole reason the figure is reported.
 bool cemu_bridge_memory_status(unsigned long long* availableBytes, unsigned long long* footprintBytes);
+
+/// Memory lines for the diagnostics overlay: in use (phys_footprint) and its kernel-tracked peak, what is
+/// left before iOS closes the app (os_proc_available_memory) and the limit those two add up to, memory
+/// warnings received, the Metal renderer's GPU breakdown (textures, buffers, staging, readback; evictions)
+/// once a game has drawn, and the JIT arena. Copy it; the pointer is per-thread.
+const char* cemu_bridge_memory_report_text(void);
 
 /// Writes one memory-position line, tagged with `tag`, to the crash log. Use at
 /// points where a jump in footprint would be meaningful - the GX2 handover being

@@ -1361,6 +1361,18 @@ LatteTexture::LatteTexture(Latte::E_DIM dim, MPTR physAddress, MPTR physMipAddre
 	{
 		this->enableReadback = true;
 	}
+	else if (this->tileMode == Latte::E_HWTILEMODE::TM_1D_TILED_THIN1 && !isDepth && (width * height) <= 64 * 64 &&
+			 Latte::GetHWFormat(this->format) == Latte::E_HWSURFFMT::HWFMT_32_FLOAT)
+	{
+		// Some titles reduce a frame to a tiny surface on the GPU and read the result back on the CPU. Disney Infinity
+		// does this for auto exposure: a chain of shrinking render targets ending in a 1x8 R32_FLOAT holding the average
+		// scene brightness. Those surfaces are 1D tiled, not linear, so they were never mirrored back; the title read
+		// stale zeros, computed an exposure of 0 and multiplied every lit pixel by it, so the whole scene (and anything
+		// drawn through it) came out black while the HUD stayed visible. Diagnosis and the 64x64 bound from
+		// cemu-project/Cemu PR 2007; narrowed here to the single-channel float format the readback path writes for
+		// tiled surfaces (LatteTextureLoader_writeReadbackTextureToMemory), so other titles' small targets are untouched.
+		this->enableReadback = true;
+	}
 
 	// calculate number of potential mip levels (from effective size)
 	sint32 effectiveWidth = width;

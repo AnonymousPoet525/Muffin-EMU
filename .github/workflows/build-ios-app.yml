@@ -206,6 +206,11 @@ jobs:
       - name: Unit-test the toys-to-life catalogs
         run: CXX=clang++ TMPDIR="$RUNNER_TEMP" bash tests/toys/run_tests.sh
 
+      # The iOS audio mix path (src/audio/AudioMixCore.h): no duplicated or lost samples, channel separation,
+      # 8 -> 48 kHz conversion, headroom, pause/resume, title switches, an hour of irregular feeding.
+      - name: Unit-test the audio mix path
+        run: CXX=clang++ TMPDIR="$RUNNER_TEMP" bash tests/audio/run_tests.sh
+
       - name: Select full Xcode
         run: |
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer

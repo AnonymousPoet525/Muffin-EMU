@@ -669,7 +669,7 @@ void LatteOverlay_updateStats(double fps, sint32 drawcalls, sint32 fastDrawcalls
 
 	// update ram
 	if (overlay.ram_usage)
-		g_state.ram_usage = (QueryRamUsage() / 1000) / 1000;
+		g_state.ram_usage = (QueryRamUsage() / 1024) / 1024; // MiB, the unit every other memory figure uses
 
 	// update vram
 	if (overlay.vram_usage && g_renderer)

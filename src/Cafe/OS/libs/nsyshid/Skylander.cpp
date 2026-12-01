@@ -565,21 +565,41 @@ namespace nsyshid
 			cemu_assert_error();
 		}
 
-		if (!g_portalAudio)
-		{
-			// Portal audio is mono channel, 16 bit audio.
-			// Audio is unsigned 16 bit, supplied as 64 bytes which is 32 samples per block
-			g_portalAudio = IAudioAPI::CreateDeviceFromConfig(IAudioAPI::AudioType::Portal, 8000, 32, 16);
-		}
+		// Portal audio is mono channel, 16 bit audio, supplied as 64 bytes which is 32 samples per block
 		std::array<sint16, 32> mono_samples;
 		for (unsigned int i = 0; i < mono_samples.size(); ++i)
 		{
 			sint16 sample = static_cast<uint16>(message->data[i * 2 + 1]) << 8 | static_cast<uint16>(message->data[i * 2]);
 			mono_samples[i] = sample;
 		}
-		if (g_portalAudio)
+		// g_portalAudio is shared with the AX thread (play state) and the settings (teardown), so it is only
+		// touched under g_audioMutex. Creation needs the exclusive lock and is only attempted when the platform
+		// wants portal audio at all, so a portal without a speaker costs one shared lock per packet.
+		bool fed = false;
 		{
-			g_portalAudio->FeedBlock(mono_samples.data());
+			std::shared_lock lock(g_audioMutex);
+			if (g_portalAudio)
+			{
+				g_portalAudio->FeedBlock(mono_samples.data());
+				fed = true;
+			}
+		}
+		if (!fed && IAudioAPI::IsAudioTypeWanted(IAudioAPI::AudioType::Portal))
+		{
+			std::unique_lock lock(g_audioMutex);
+			if (!g_portalAudio)
+			{
+				try
+				{
+					g_portalAudio = IAudioAPI::CreateDeviceFromConfig(IAudioAPI::AudioType::Portal, 8000, 32, 16);
+				}
+				catch (const std::exception& ex)
+				{
+					cemuLog_log(LogType::Force, "can't initialize portal audio: {}", ex.what());
+				}
+			}
+			if (g_portalAudio)
+				g_portalAudio->FeedBlock(mono_samples.data());
 		}
 		message->bytesWritten = message->length;
 		return Device::WriteResult::Success;

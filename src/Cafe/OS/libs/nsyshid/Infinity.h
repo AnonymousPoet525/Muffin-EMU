@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <mutex>
+#include <queue>
 
 #include "nsyshid.h"
 #include "Backend.h"
@@ -113,8 +116,28 @@ namespace nsyshid
 		uint32 m_randomD;
 
 		uint8 m_figureOrder = 0;
+		// The game's HID read thread pops these, its write thread and the figure UI push them: always under
+		// m_queueMutex (never held while waiting, never together with m_infinityMutex in the other order).
+		std::mutex m_queueMutex;
+		std::condition_variable m_queueCondition;
 		std::queue<std::array<uint8, 32>> m_figureAddedRemovedResponses;
 		std::queue<std::array<uint8, 32>> m_queries;
+		void PushQuery(const std::array<uint8, 32>& reply);
+		void PushFigureEvent(const std::array<uint8, 32>& event);
+
+	  public:
+		// For the hang report: commands the game sent the base, the last one, and replies not yet read.
+		struct Stats
+		{
+			uint32 commands = 0, unknownCommands = 0, reads = 0;
+			uint8 lastCommand = 0;
+			size_t queuedReplies = 0, queuedFigureEvents = 0;
+		};
+		Stats GetStats();
+
+	  private:
+		std::atomic<uint32> m_commandCount{0}, m_unknownCommandCount{0}, m_readCount{0};
+		std::atomic<uint8> m_lastCommand{0};
 	};
 	extern InfinityUSB g_infinitybase;
 

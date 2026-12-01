@@ -4,6 +4,7 @@ add_library(CemuAudio
 	IAudioInputAPI.cpp
 	IAudioInputAPI.h
 	AudioRingBuffer.h
+	AudioMixCore.h
 )
 
 set_property(TARGET CemuAudio PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

@@ -71,6 +71,8 @@ public:
 	static void PrintLogging();
 	static void InitializeStatic();
 	static bool IsAudioAPIAvailable(AudioAPI api);
+	// False when this platform has been told not to play that output at all (the iOS portal speaker switch).
+	static bool IsAudioTypeWanted(AudioType type);
 
 	static std::unique_ptr<IAudioAPI> CreateDeviceFromConfig(AudioType type, sint32 rate, sint32 samples_per_block, sint32 bits_per_sample);
 	static std::unique_ptr<IAudioAPI> CreateDeviceFromConfig(AudioType type, sint32 rate, sint32 channels, sint32 samples_per_block, sint32 bits_per_sample);
@@ -110,3 +112,18 @@ extern AudioAPIPtr g_padAudio;
 extern std::atomic_int32_t g_padVolume;
 
 extern AudioAPIPtr g_portalAudio;
+
+// Measured in ax_out.cpp on every AX frame, whether or not GamePad audio is switched on: does the game send
+// the GamePad a copy of what it sends the TV? Both mixes belong to the same 3 ms frame, so they are compared
+// sample for sample (normalized correlation of the front pair), with no timing guesswork.
+struct AudioMirrorStats
+{
+	std::atomic<uint64_t> framesCompared{0}; // both outputs had sound
+	std::atomic<uint64_t> framesMirrored{0}; // GamePad mix was (nearly) a scaled copy of the TV mix
+	std::atomic<uint64_t> framesPadOnly{0};  // GamePad had sound while the TV was silent
+	std::atomic<uint64_t> framesTvOnly{0};   // TV had sound while the GamePad was silent
+	std::atomic<int32_t> lastCorrelationMilli{0};
+	std::atomic<uint64_t> padBlocksSkipped{0}; // iOS: mirrored GamePad blocks not played a second time
+	std::atomic<uint64_t> padBlocksPlayed{0};
+};
+extern AudioMirrorStats g_audioMirrorStats;

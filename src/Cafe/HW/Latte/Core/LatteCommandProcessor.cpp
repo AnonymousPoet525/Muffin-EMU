@@ -132,6 +132,10 @@ private:
 void LatteCP_processCommandBuffer(DrawPassContext& drawPassCtx);
 
 // called whenever the GPU runs out of commands or hits a wait condition (semaphores, HLE waits)
+#if BOOST_OS_IOS
+bool IOSTitlePause_IsPaused(); // src/ios/Bridge/Core/IOSTitlePause.cpp
+#endif
+
 void LatteCP_signalEnterWait()
 {
 	// based on the assumption that games won't do a rugpull and swap out buffer data in the middle of an uninterrupted sequence of drawcalls,
@@ -179,7 +183,17 @@ uint32 LatteCP_readU32Deprc()
 		// still no command data available, do some other tasks
 		LatteTiming_HandleTimedVsync();
 		LatteAsyncCommands_checkAndExecute();
+#if BOOST_OS_IOS
+		// Paused (HOME menu, app in the background): the guest threads are suspended and nothing new can arrive,
+		// so this loop would only spin a core and drain the battery. Sleeping briefly still services the stop
+		// signal, async commands (save states wait on them) and timed vsync every pass.
+		if (IOSTitlePause_IsPaused())
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		else
+			std::this_thread::yield();
+#else
 		std::this_thread::yield();
+#endif
 		performanceMonitor.gpuTime_idleTime.endMeasuring();
 		PerfTelemetry::Get().gpuIdleNs.fetch_add(PerfTelemetry::NowNs() - idleIterationStart, std::memory_order_relaxed);
 	}

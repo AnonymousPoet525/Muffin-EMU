@@ -443,10 +443,17 @@ final class SkylanderLibrary: ObservableObject {
         case rejected(String)
     }
 
+    /// Exact-content index of the Skylanders library, for duplicate checks during an import.
+    static func contentIndex() -> FigureContentIndex {
+        FigureContentIndex(root: root) { url, size in figureExtensions.contains(url.pathExtension.lowercased()) && size >= 1024 }
+    }
+
     /// Copies a user-picked dump into its own new folder. Never overwrites: an identical
     /// file already in the library is reused; a different file with the same name gets
     /// its own folder, so two crystals or traps called the same thing stay separate.
-    static func importFigure(_ source: URL) -> ImportOutcome {
+    /// Pass one `index` for a whole batch: it is built once and kept up to date, so a folder of a thousand
+    /// figures doesn't re-read the library for every file. Call off the main thread.
+    static func importFigure(_ source: URL, index: FigureContentIndex? = nil) -> ImportOutcome {
         let accessing = source.startAccessingSecurityScopedResource()
         defer { if accessing { source.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: source) else { return .rejected("Couldn't read \(source.lastPathComponent).") }
@@ -455,16 +462,10 @@ final class SkylanderLibrary: ObservableObject {
         }
 
         let fm = FileManager.default
-        // Same content already imported? Compare against every library figure.
-        if let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey]) {
-            for case let url as URL in walker {
-                if url.lastPathComponent == "Backups" { walker.skipDescendants(); continue }
-                guard figureExtensions.contains(url.pathExtension.lowercased()) else { continue }
-                if (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == data.count,
-                   let existing = try? Data(contentsOf: url), existing == data {
-                    return .alreadyInLibrary(url)
-                }
-            }
+        // Same content already imported?
+        let index = index ?? contentIndex()
+        if let existing = index.existing(data) {
+            return .alreadyInLibrary(existing)
         }
 
         let name = source.deletingPathExtension().lastPathComponent
@@ -481,7 +482,17 @@ final class SkylanderLibrary: ObservableObject {
             try? fm.removeItem(at: destination.deletingLastPathComponent())
             return .rejected("\(source.lastPathComponent): \(info.error ?? "not a Skylanders figure.")")
         }
+        index.add(data, at: destination)
         return .imported(destination)
+    }
+
+    /// Builds an index on a background queue, imports every URL with it, then reports on the main queue.
+    static func importInBackground(_ urls: [URL], completion: @escaping ([ImportOutcome]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let index = contentIndex()
+            let outcomes = urls.map { importFigure($0, index: index) }
+            DispatchQueue.main.async { completion(outcomes) }
+        }
     }
 
     struct LibraryError: LocalizedError {
@@ -521,5 +532,34 @@ final class SkylanderLibrary: ObservableObject {
     static func restore(_ figure: URL, from backup: URL) -> String? {
         let error = figure.path.withCString { f in backup.path.withCString { cemu_bridge_skylander_restore(f, $0) } }
         return error.map { String(cString: $0) }
+    }
+}
+
+/// Exact-content index of one figure library folder (Backups excluded), used to spot a figure that is
+/// already imported. Built once per import batch and kept up to date as files are added, so importing a
+/// folder of N figures reads the library once instead of N times. Holds only file bytes of a few hundred
+/// bytes to 1 KB each (about 1 MB for a thousand figures) and is dropped when the import finishes.
+/// Not thread-safe: one batch uses it from one queue.
+final class FigureContentIndex {
+    private var byContent: [Data: URL] = [:]
+
+    init(root: URL, include: (URL, Int) -> Bool) {
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                                                          options: [.skipsHiddenFiles]) else { return }
+        for case let url as URL in walker {
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            if values?.isDirectory == true {
+                if url.lastPathComponent == "Backups" { walker.skipDescendants() }
+                continue
+            }
+            guard include(url, values?.fileSize ?? 0), let data = try? Data(contentsOf: url) else { continue }
+            if byContent[data] == nil { byContent[data] = url }
+        }
+    }
+
+    func existing(_ data: Data) -> URL? { byContent[data] }
+
+    func add(_ data: Data, at url: URL) {
+        if byContent[data] == nil { byContent[data] = url }
     }
 }

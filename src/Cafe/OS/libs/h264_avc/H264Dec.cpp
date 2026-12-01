@@ -404,12 +404,19 @@ namespace H264
 		sDecoderSessions.erase(it);
 	}
 
+	// For the hang report and the log: whether a title plays its videos through the system H.264 decoder at all
+	// (a black intro that never opens a session is drawn by the game itself, not decoded here), and how far it got.
+	std::atomic<uint32> s_statSessionsOpened{0}, s_statFramesOutput{0}, s_statLastWidth{0}, s_statLastHeight{0};
+
 	uint32 H264DECOpen(void* workMemory)
 	{
 		H264Context* ctx = (H264Context*)workMemory;
 		uint32 sessionHandle;
 		_CreateDecoderSession(sessionHandle);
 		ctx->sessionHandle = sessionHandle;
+		const uint32 opened = s_statSessionsOpened.fetch_add(1) + 1;
+		if (opened <= 8)
+			cemuLog_log(LogType::Force, "H264: the title opened a video decoder session (#{})", opened);
 		return 0;
 	}
 
@@ -593,6 +600,13 @@ namespace H264
 		frameOutput->cropBottom = decodeResult.cropBottom;
 		frameOutput->cropLeft = decodeResult.cropLeft;
 		frameOutput->cropRight = decodeResult.cropRight;
+
+		if (s_statFramesOutput.fetch_add(1) == 0)
+			cemuLog_log(LogType::Force, "H264: first decoded video frame handed to the title: {}x{}, {} bytes per row, output at 0x{:08x}",
+						(uint32)decodeResult.frameWidth, (uint32)decodeResult.frameHeight, (uint32)decodeResult.bytesPerRow,
+						(uint32)frameOutput->imagePtr.GetMPTR());
+		s_statLastWidth.store(decodeResult.frameWidth);
+		s_statLastHeight.store(decodeResult.frameHeight);
 
 		StackAllocator<H264OutputCBStruct> stack_fptrOutputData;
 		stack_fptrOutputData->frameCount = outputFrameCount;
@@ -819,4 +833,13 @@ namespace H264
 	{
 		return &s_COSh264Module;
 	}
+}
+
+// Hang report (src/ios/Bridge/Core/IOSHangReport.cpp): video decoder sessions the title opened, frames handed back.
+void H264_GetStats(uint32& sessionsOpened, uint32& framesOutput, uint32& lastWidth, uint32& lastHeight)
+{
+	sessionsOpened = H264::s_statSessionsOpened.load();
+	framesOutput = H264::s_statFramesOutput.load();
+	lastWidth = H264::s_statLastWidth.load();
+	lastHeight = H264::s_statLastHeight.load();
 }

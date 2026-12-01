@@ -35,6 +35,12 @@ enum OverlaySettings {
 
     static let debugKey = "muffin.overlay.debug"
     static let defaultDebug = true // matches CemuConfig's overlay.debug default
+
+    /// App-side diagnostics block under the core's readout: audio output and stream health, memory
+    /// (in use, peak, left before iOS closes the app, GPU breakdown), heat and game speed. The counters behind
+    /// it are always kept; this only decides whether they are drawn.
+    static let diagnosticsKey = "muffin.overlay.diagnostics"
+    static let defaultDiagnostics = false
 }
 
 /// Colour binding over a packed 0xAARRGGBB value, for a ColorPicker. Always fully opaque on the
@@ -70,6 +76,7 @@ struct OverlaySettingsSection: View {
     @AppStorage(OverlaySettings.ramUsageKey) private var ramUsageEnabled = OverlaySettings.defaultRamUsage
     @AppStorage(OverlaySettings.vramUsageKey) private var vramUsageEnabled = OverlaySettings.defaultVramUsage
     @AppStorage(OverlaySettings.debugKey) private var debugEnabled = OverlaySettings.defaultDebug
+    @AppStorage(OverlaySettings.diagnosticsKey) private var diagnosticsEnabled = OverlaySettings.defaultDiagnostics
     @AppStorage(SettingsMode.storageKey) private var settingsModeRaw = SettingsMode.defaultValue.rawValue
 
     private var advanced: Bool { SettingsMode.isAdvanced(raw: settingsModeRaw) }
@@ -97,6 +104,7 @@ struct OverlaySettingsSection: View {
                 vramUsageToggle
                 debugToggle
             }
+            diagnosticsToggle
         } header: {
             SettingsSectionHeader("Performance Overlay", icon: "speedometer", accent: .io)
         } footer: {
@@ -226,6 +234,21 @@ struct OverlaySettingsSection: View {
         .onChange(of: vramUsageEnabled) { newValue in
             cemu_bridge_set_overlay_vram_usage(newValue)
         }
+    }
+
+    // Not disabled while Position is Off: with diagnostics on, the readout uses the top-left corner.
+    private var diagnosticsToggle: some View {
+        Toggle(isOn: $diagnosticsEnabled) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Diagnostics")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Text("Audio output and buffer health, memory left before iOS closes the app, heat and game speed. For testing; it adds a few lines of text.")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(MuffinTheme.accentText)
     }
 
     private var debugToggle: some View {

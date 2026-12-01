@@ -373,7 +373,12 @@ namespace nsyshid
 
 	Device::ReadResult InfinityBaseDevice::Read(ReadMessage* message)
 	{
-		memcpy(message->data, g_infinitybase.GetStatus().data(), message->length);
+		// Replies are 32 bytes. A longer read used to copy past the end of the reply into the game's buffer.
+		const auto reply = g_infinitybase.GetStatus();
+		const uint32 copied = std::min<uint32>(message->length, (uint32)reply.size());
+		memcpy(message->data, reply.data(), copied);
+		if (message->length > copied)
+			memset(message->data + copied, 0, message->length - copied);
 		message->bytesRead = message->length;
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		return Device::ReadResult::Success;
@@ -435,13 +440,14 @@ namespace nsyshid
 		*(uint16be*)(currentWritePtr + 4) = 0x40; // wMaxPacketSize
 		*(uint8*)(currentWritePtr + 6) = 0x01;	  // bInterval
 		currentWritePtr = currentWritePtr + 7;
-		// endpoint descriptor 2
+		// endpoint descriptor 2 (every field used to sit one byte early, so the descriptor type read 0x02 and the
+		// endpoint address 0x03)
 		*(uint8*)(currentWritePtr + 0) = 7;		  // bLength
 		*(uint8*)(currentWritePtr + 1) = 0x05;	  // bDescriptorType
-		*(uint8*)(currentWritePtr + 1) = 0x02;	  // bEndpointAddress
-		*(uint8*)(currentWritePtr + 2) = 0x03;	  // bmAttributes
-		*(uint16be*)(currentWritePtr + 3) = 0x40; // wMaxPacketSize
-		*(uint8*)(currentWritePtr + 5) = 0x01;	  // bInterval
+		*(uint8*)(currentWritePtr + 2) = 0x02;	  // bEndpointAddress
+		*(uint8*)(currentWritePtr + 3) = 0x03;	  // bmAttributes
+		*(uint16be*)(currentWritePtr + 4) = 0x40; // wMaxPacketSize
+		*(uint8*)(currentWritePtr + 6) = 0x01;	  // bInterval
 		currentWritePtr = currentWritePtr + 7;
 
 		cemu_assert_debug((currentWritePtr - configurationDescriptor) == 0x29);
@@ -472,38 +478,64 @@ namespace nsyshid
 	{
 		std::array<uint8, 32> response = {};
 
-		bool responded = false;
-
-		do
+		m_readCount.fetch_add(1);
+		// A real base only answers commands and reports figures; with neither pending the read waits. It used to
+		// poll every 100 ms (up to 100 ms late, and a wake-up ten times a second per waiting read); now it sleeps
+		// until something is queued.
+		std::unique_lock lock(m_queueMutex);
+		m_queueCondition.wait(lock, [this] { return !m_figureAddedRemovedResponses.empty() || !m_queries.empty(); });
+		if (!m_figureAddedRemovedResponses.empty())
 		{
-			if (!m_figureAddedRemovedResponses.empty())
-			{
-				memcpy(response.data(), m_figureAddedRemovedResponses.front().data(),
-					   0x20);
-				m_figureAddedRemovedResponses.pop();
-				responded = true;
-			}
-			else if (!m_queries.empty())
-			{
-				memcpy(response.data(), m_queries.front().data(), 0x20);
-				m_queries.pop();
-				responded = true;
-			}
-			else
-			{
-				std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			}
-			/* code */
+			memcpy(response.data(), m_figureAddedRemovedResponses.front().data(), 0x20);
+			m_figureAddedRemovedResponses.pop();
 		}
-		while (!responded);
-
+		else
+		{
+			memcpy(response.data(), m_queries.front().data(), 0x20);
+			m_queries.pop();
+		}
 		return response;
+	}
+
+	void InfinityUSB::PushQuery(const std::array<uint8, 32>& reply)
+	{
+		{
+			std::lock_guard lock(m_queueMutex);
+			m_queries.push(reply);
+		}
+		m_queueCondition.notify_one();
+	}
+
+	void InfinityUSB::PushFigureEvent(const std::array<uint8, 32>& event)
+	{
+		{
+			std::lock_guard lock(m_queueMutex);
+			m_figureAddedRemovedResponses.push(event);
+		}
+		m_queueCondition.notify_one();
+	}
+
+	InfinityUSB::Stats InfinityUSB::GetStats()
+	{
+		Stats s;
+		s.commands = m_commandCount.load();
+		s.unknownCommands = m_unknownCommandCount.load();
+		s.reads = m_readCount.load();
+		s.lastCommand = m_lastCommand.load();
+		std::lock_guard lock(m_queueMutex);
+		s.queuedReplies = m_queries.size();
+		s.queuedFigureEvents = m_figureAddedRemovedResponses.size();
+		return s;
 	}
 
 	void InfinityUSB::SendCommand(uint8* buf, uint32 length)
 	{
+		if (length < 4)
+			return; // not a command packet (FF len cmd seq ...)
 		const uint8 command = buf[2];
 		const uint8 sequence = buf[3];
+		m_commandCount.fetch_add(1);
+		m_lastCommand.store(command);
 
 		std::array<uint8, 32> q_result{};
 
@@ -569,11 +601,16 @@ namespace nsyshid
 			break;
 		}
 		default:
-			cemu_assert_error();
+			// Unknown to this emulation (and to Dolphin's). Logged instead of asserting, and still answered with a
+			// blank acknowledgement for this sequence number rather than all zeros, so a title waiting for the
+			// reply to its sequence is not left hanging.
+			m_unknownCommandCount.fetch_add(1);
+			cemuLog_log(LogType::Force, "Infinity Base: unknown command 0x{:02x} (sequence {}, {} bytes)", command, sequence, length);
+			g_infinitybase.GetBlankResponse(sequence, q_result);
 			break;
 		}
 
-		m_queries.push(q_result);
+		PushQuery(q_result);
 	}
 
 	uint8 InfinityUSB::GenerateChecksum(const std::array<uint8, 32>& data,
@@ -881,7 +918,7 @@ namespace nsyshid
 			std::array<uint8, 32> figureChangeResponse = {0xab, 0x04, position, 0x09, figure.orderAdded,
 														  0x01};
 			figureChangeResponse[6] = GenerateChecksum(figureChangeResponse, 6);
-			m_figureAddedRemovedResponses.push(figureChangeResponse);
+			PushFigureEvent(figureChangeResponse);
 
 			return true;
 		}
@@ -935,7 +972,7 @@ namespace nsyshid
 
 		std::array<uint8, 32> figureChangeResponse = {0xab, 0x04, position, 0x09, orderAdded, 0x00};
 		figureChangeResponse[6] = GenerateChecksum(figureChangeResponse, 6);
-		m_figureAddedRemovedResponses.push(figureChangeResponse);
+		PushFigureEvent(figureChangeResponse);
 
 		return number;
 	}
