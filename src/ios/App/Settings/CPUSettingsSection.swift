@@ -331,13 +331,18 @@ enum MemoryProfileSetting: Int, CaseIterable, Identifiable {
         case .balanced:
             return "Recommended. The memory budgets chosen for this device. Applies from the next game you start."
         case .performance:
-            return "Keeps textures in memory longer and uploads in bigger chunks: less stutter, more memory in use. Watch for the game closing on its own on 4 GB devices. Applies from the next game you start."
+            return "Keeps textures in memory longer, uploads in bigger chunks, and on GPUs without BC texture support (such as the iPhone 11's A13) loads them uncompressed instead of re-encoding: no texture-load freezes, but several hundred MB more memory in big games. Use it for games with memory to spare; watch for the game closing on its own on 4 GB devices. Applies from the next game you start."
         }
     }
 
     static func applyToBridge() {
         let raw = UserDefaults.standard.object(forKey: storageKey) as? Int ?? defaultValue.rawValue
         _ = cemu_bridge_set_memory_profile(Int32(clamping: raw))
+    }
+
+    /// The game's own memory profile (per-game options) first, Settings' choice underneath.
+    static func applyToBridge(for gameID: String) {
+        _ = cemu_bridge_set_memory_profile(Int32(PerGameSettingsStore.shared.effectiveMemoryProfile(for: gameID).rawValue))
     }
 }
 /// Settings > CPU > Compact recompiler memory (experimental). On iOS 18 and earlier the recompiler gives every translated

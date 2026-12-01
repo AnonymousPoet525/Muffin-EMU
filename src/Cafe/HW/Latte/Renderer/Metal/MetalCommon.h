@@ -6,6 +6,7 @@
 #include "Cafe/HW/Latte/Core/LatteConst.h"
 #include "Cafe/HW/Latte/Core/LatteWaitInfo.h"
 #include "Cafe/HW/Latte/Core/PerfTelemetry.h"
+#include "Common/DeviceCapabilities.h"
 
 #include <chrono>
 #include <thread>
@@ -19,6 +20,10 @@ struct MetalPixelFormatSupport
     bool m_supportsBCFormats;
     // Apple GPUs lack native BC support; ASTC LDR (GPUFamilyApple2 and later) is the fallback.
     bool m_supportsASTCFormats;
+    // Memory profile Performance (DeviceCaps::MemoryProfile): decode BC to uncompressed instead of re-encoding to ASTC.
+    // Re-encoding a 512x512 texture takes ~20 ms of CPU on an A13, so a burst of them is a visible freeze; uncompressed
+    // uploads in about a millisecond but takes 4-8x the memory, which only suits games with memory to spare.
+    bool m_preferUncompressedBC = false;
 
 	MetalPixelFormatSupport() = default;
 	MetalPixelFormatSupport(MTL::Device* device)
@@ -29,6 +34,7 @@ struct MetalPixelFormatSupport
         m_supportsDepth24Unorm_Stencil8 = false; //device->depth24Stencil8PixelFormatSupported();
         m_supportsBCFormats = device->supportsBCTextureCompression();
         m_supportsASTCFormats = device->supportsFamily(MTL::GPUFamilyApple2);
+        m_preferUncompressedBC = DeviceCaps::GetMemoryProfile() == DeviceCaps::MemoryProfile::Performance;
 	}
 };
 

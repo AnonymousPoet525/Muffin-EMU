@@ -53,6 +53,9 @@ struct GameOverrides: Codable, Equatable {
     var autoHideControls: Bool?
     /// On shows the performance overlay, off hides it.
     var performanceOverlay: Bool?
+    /// MemoryProfileSetting.rawValue (0 Low Memory, 1 Balanced, 2 Performance), or nil to follow Settings > CPU. Big games
+    /// differ: one with memory to spare loses its texture-load freezes on Performance, one near the limit needs Balanced.
+    var memoryProfile: Int?
 
     static let identity = GameOverrides()
     var isIdentity: Bool { self == GameOverrides.identity }
@@ -113,6 +116,21 @@ final class PerGameSettingsStore: ObservableObject {
     /// cemu_bridge_set_favour_accuracy's call site).
     func effectiveFavourAccuracy(for gameID: String) -> Bool {
         activeOverrides(for: gameID).favourAccuracy ?? globalFavourAccuracy
+    }
+
+    /// Per-game memory profile first, Settings' choice underneath. Read before boot.
+    func effectiveMemoryProfile(for gameID: String) -> MemoryProfileSetting {
+        if let raw = activeOverrides(for: gameID).memoryProfile, let profile = MemoryProfileSetting(rawValue: raw) {
+            return profile
+        }
+        let raw = UserDefaults.standard.object(forKey: MemoryProfileSetting.storageKey) as? Int ?? MemoryProfileSetting.defaultValue.rawValue
+        return MemoryProfileSetting(rawValue: raw) ?? MemoryProfileSetting.defaultValue
+    }
+
+    func setMemoryProfile(_ value: MemoryProfileSetting?, for gameID: String) {
+        var next = overrides(for: gameID)
+        next.memoryProfile = value?.rawValue
+        write(next, for: gameID)
     }
 
     func setFavourAccuracy(_ value: Bool?, for gameID: String) {
@@ -384,6 +402,20 @@ struct GameOptionsView: View {
                 settingsValue: store.globalFavourAccuracy ? "on" : "off")
     }
 
+    private var memoryProfileChoice: Binding<Int> {
+        Binding(
+            get: { store.overrides(for: game.settingsKey).memoryProfile ?? -1 },
+            set: { store.setMemoryProfile(MemoryProfileSetting(rawValue: $0), for: game.settingsKey) })
+    }
+
+    private var memoryProfileCaption: String {
+        let globalRaw = UserDefaults.standard.object(forKey: MemoryProfileSetting.storageKey) as? Int ?? MemoryProfileSetting.defaultValue.rawValue
+        let global = MemoryProfileSetting(rawValue: globalRaw) ?? MemoryProfileSetting.defaultValue
+        return caption(pinned: store.overrides(for: game.settingsKey).memoryProfile != nil,
+                       settingsValue: "set to \(global.title)")
+            + " " + store.effectiveMemoryProfile(for: game.settingsKey).summary
+    }
+
     private var coreModeCaption: String {
         let base = caption(pinned: store.overrides(for: game.settingsKey).coreMode != nil,
                            settingsValue: "set to \(CoreMode.current.title)")
@@ -419,6 +451,12 @@ struct GameOptionsView: View {
                     Text("Use Global Default").tag("")
                     ForEach(CoreMode.listed) { mode in
                         Text(mode.isAvailable ? mode.title : mode.title + ", may not work").tag(mode.rawValue)
+                    }
+                }
+                OverridePickerRow(title: "Memory profile", caption: memoryProfileCaption, selection: memoryProfileChoice) {
+                    Text("Use Global Default").tag(-1)
+                    ForEach(MemoryProfileSetting.allCases) { profile in
+                        Text(profile.title).tag(profile.rawValue)
                     }
                 }
             }

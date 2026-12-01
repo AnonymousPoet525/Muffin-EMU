@@ -264,6 +264,10 @@ public:
 	    return RendererAPI::Metal;
 	}
 
+	// Rebuilds the texture format table from the current memory profile (BC as ASTC or uncompressed). Only between
+	// titles: the texture cache is empty then, so no texture was created with the old choice.
+	void RefreshPixelFormatsForMemoryProfile();
+
 	static MetalRenderer* GetInstance() {
 	    return static_cast<MetalRenderer*>(g_renderer.get());
 	}

@@ -154,7 +154,7 @@ void CheckForPixelFormatSupport(const MetalPixelFormatSupport& support)
         MTL_COLOR_FORMAT_TABLE[Latte::E_GX2SURFFMT::BC5_UNORM] = {MTL::PixelFormatBC5_RGUnorm, MetalDataType::FLOAT, 16, {4, 4}, false, TextureDecoder_BC5::getInstance()};
         MTL_COLOR_FORMAT_TABLE[Latte::E_GX2SURFFMT::BC5_SNORM] = {MTL::PixelFormatBC5_RGSnorm, MetalDataType::FLOAT, 16, {4, 4}, false, TextureDecoder_BC5::getInstance()};
     }
-    else if (support.m_supportsASTCFormats)
+    else if (support.m_supportsASTCFormats && !support.m_preferUncompressedBC)
     {
         // BC is not natively supported on these GPUs, but ASTC LDR is a baseline feature, so BC blocks
         // are re-encoded to ASTC 4x4 (the same fallback the Vulkan backend takes through MoltenVK).

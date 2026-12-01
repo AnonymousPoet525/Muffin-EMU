@@ -3013,12 +3013,14 @@ void cemu_bridge_audio_diagnostics_reset_peaks(void) {
 
 // Settings > CPU > Memory profile. Budgets are sized per launch, so a change made while a game runs is kept
 // for the next one (returns false) rather than resizing caches under a running title.
+void MetalRenderer_RefreshPixelFormatsForMemoryProfile(); // MetalRenderer.cpp
 bool cemu_bridge_set_memory_profile(int profile) {
     if (profile < 0 || profile > 2)
         profile = 1;
     if (CafeSystem::IsTitleRunning())
         return false;
     DeviceCaps::SetMemoryProfile((DeviceCaps::MemoryProfile)profile);
+    MetalRenderer_RefreshPixelFormatsForMemoryProfile(); // BC as ASTC or uncompressed follows the profile
     const auto& b = DeviceCaps::GetBudgets();
     cemuLog_log(LogType::Force, "memory profile: {} (GPU buffer cache {} MB, staging {} MB, readback {} MB, eviction shift {:+d})",
                 DeviceCaps::MemoryProfileName((DeviceCaps::MemoryProfile)profile), b.bufferCacheBytes >> 20,

@@ -4799,3 +4799,21 @@ void MetalRenderer::EndCapture()
 
     m_capturing = false;
 }
+
+void MetalRenderer::RefreshPixelFormatsForMemoryProfile()
+{
+    const bool wasUncompressed = m_pixelFormatSupport.m_preferUncompressedBC;
+    m_pixelFormatSupport = MetalPixelFormatSupport(m_device);
+    CheckForPixelFormatSupport(m_pixelFormatSupport);
+    if (wasUncompressed != m_pixelFormatSupport.m_preferUncompressedBC || !m_pixelFormatSupport.m_supportsBCFormats)
+        cemuLog_log(LogType::Force, "Metal: BC textures {}", m_pixelFormatSupport.m_supportsBCFormats ? "native"
+            : (m_pixelFormatSupport.m_preferUncompressedBC ? "decoded to uncompressed (memory profile Performance: no ASTC re-encode stalls, more memory)"
+                                                           : "re-encoded to ASTC 4x4 (smaller, slower to load)"));
+}
+
+// For the iOS bridge (memory profile changes before a boot). No-op when Metal is not the renderer.
+void MetalRenderer_RefreshPixelFormatsForMemoryProfile()
+{
+    if (g_renderer && g_renderer->GetType() == RendererAPI::Metal)
+        MetalRenderer::GetInstance()->RefreshPixelFormatsForMemoryProfile();
+}

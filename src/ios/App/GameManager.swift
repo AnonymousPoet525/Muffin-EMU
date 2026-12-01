@@ -1635,7 +1635,7 @@ class GameManager: ObservableObject {
             // launch. Defaults match AudioSettingsSection.swift/CemuConfig.h: TV on,
             // GamePad off, both stereo, both at 50.
             AudioSettings.applyToBridge()
-            MemoryProfileSetting.applyToBridge() // before boot: budgets are sized per launch
+            MemoryProfileSetting.applyToBridge(for: game.settingsKey) // before boot: budgets (and BC as ASTC or uncompressed) are sized per launch
             CompactJitSetting.applyToBridge() // read by the recompiler when it starts (the first game after launch)
             // Mic input, same "sync from UserDefaults before boot" reason - mic.cpp only
             // reads microphone_enabled/input_volume the moment a title calls MICInit, which
@@ -1991,6 +1991,7 @@ final class TitleSwitchSettings {
         cemu_bridge_set_cpu_core_mode(PerGameSettingsStore.shared.effectiveCoreMode(for: id).bridgeValue)
         cemu_bridge_set_favour_accuracy(PerGameSettingsStore.shared.effectiveFavourAccuracy(for: id))
         cemu_bridge_set_favour_performance(PerGameSettingsStore.shared.effectiveFavourPerformance(for: id))
+        MemoryProfileSetting.applyToBridge(for: id) // taken only if no title is running yet (the bridge refuses otherwise)
         PerGameSettingsStore.shared.applyFullSpeedRenders(for: id)
         cemu_bridge_set_low_power_mode(PerGameSettingsStore.shared.effectiveOneCoreMode(for: id))
         cemu_bridge_set_async_shader_compile(PerGameSettingsStore.shared.effectivePreCompileShaders(for: id))
