@@ -3930,15 +3930,68 @@ static void LatteDecompiler_emitAttributeImport(LatteDecompilerShaderContext* sh
 	src->add(");" _CRLF);
 }
 
+// The end of a rectangle-fallback vertex function (see UseRectVertexFallback). The shader body has run once for each of
+// the rectangle's three corners into rectOuts[]; this picks the corner the current vertex stands for. Each rectangle is
+// two triangles, (p0, p1, p2) and (p1, p2, p3), with the same corner order and the same extrapolated fourth corner as
+// the mesh-shader emulation (rectsEmulationGS_generate): the two corners that are not on the longest side's diagonal
+// are kept apart, and p3 mirrors the corner between them.
+static void _emitRectFallbackSelectCorner(LatteDecompilerShaderContext* shaderContext, StringBuf* src)
+{
+	src->add("float rectD01 = length(rectOuts[1].position.xy - rectOuts[0].position.xy);" _CRLF);
+	src->add("float rectD02 = length(rectOuts[2].position.xy - rectOuts[0].position.xy);" _CRLF);
+	src->add("float rectD12 = length(rectOuts[2].position.xy - rectOuts[1].position.xy);" _CRLF);
+	// rectOrder lists p0..p2 as corners of rectOuts; the fourth corner is rectOuts[rectAddA] + rectOuts[rectAddB] - rectOuts[rectSub]
+	src->add("uint3 rectOrder; uint rectAddA, rectAddB, rectSub;" _CRLF);
+	src->add("if (rectD01 > rectD02 && rectD01 > rectD12) { rectOrder = uint3(2, 1, 0); rectAddA = 1; rectAddB = 0; rectSub = 2; }" _CRLF);
+	src->add("else if (rectD02 > rectD01 && rectD02 > rectD12) { rectOrder = uint3(1, 2, 0); rectAddA = 2; rectAddB = 0; rectSub = 1; }" _CRLF);
+	src->add("else { rectOrder = uint3(0, 1, 2); rectAddA = 2; rectAddB = 1; rectSub = 0; }" _CRLF);
+	// vertex slots 0..5 are p0 p1 p2 p1 p2 p3
+	src->add("uint rectPosition = rectSlot < 3u ? rectSlot : rectSlot - 2u;" _CRLF);
+	src->add("if (rectPosition < 3u) return rectOuts[rectOrder[rectPosition]];" _CRLF);
+	src->add("VertexOut rectFourth = rectOuts[0];" _CRLF);
+	src->add("rectFourth.position = rectOuts[rectAddA].position + rectOuts[rectAddB].position - rectOuts[rectSub].position;" _CRLF);
+	// the same members _emitVSOutputs declares and the shader writes
+	LatteShaderPSInputTable* psInputTable = LatteSHRC_GetPSInputTable();
+	const auto parameterMask = shaderContext->shader->outputParameterMask;
+	for (uint32 i = 0; i < 32; i++)
+	{
+		if ((parameterMask & (1 << i)) == 0)
+			continue;
+		const uint32 vsSemanticId = _getVertexShaderOutParamSemanticId(shaderContext->contextRegisters, i);
+		if (vsSemanticId > LATTE_ANALYZER_IMPORT_INDEX_PARAM_MAX)
+			continue;
+		bool hasPSInput = false;
+		for (sint32 f = 0; f < psInputTable->count; f++)
+		{
+			if (psInputTable->import[f].semanticId == vsSemanticId)
+			{
+				hasPSInput = true;
+				break;
+			}
+		}
+		if (!hasPSInput)
+			continue;
+		src->addFmt("rectFourth.passParameterSem{0} = rectOuts[rectAddA].passParameterSem{0} + rectOuts[rectAddB].passParameterSem{0} - rectOuts[rectSub].passParameterSem{0};" _CRLF, vsSemanticId);
+	}
+	src->add("return rectFourth;" _CRLF);
+}
+
 void LatteDecompiler_emitMSLShader(LatteDecompilerShaderContext* shaderContext, LatteDecompilerShader* shader)
 {
-    bool isRectVertexShader = UseRectEmulation(*shaderContext->contextRegistersNew);
     bool usesGeometryShader = UseGeometryShader(*shaderContext->contextRegistersNew, shaderContext->options->usesGeometryShader);
+	// Rectangles on a GPU without mesh shaders: this vertex function draws them as triangles itself (see UseRectVertexFallback)
+	const bool rectVertexFallback = shaderContext->shaderType == LatteConst::ShaderType::Vertex &&
+		UseRectVertexFallback(*shaderContext->contextRegistersNew, shaderContext->options->usesGeometryShader);
+	// with rasterization off nothing is drawn, so the corners are not expanded (the fetch path stays the same)
+	const bool rectExpand = rectVertexFallback && shaderContext->contextRegistersNew->IsRasterizationEnabled();
+	// the mesh-shader rectangle emulation feeds an object payload; the fallback is an ordinary vertex function
+    bool isRectVertexShader = UseRectEmulation(*shaderContext->contextRegistersNew) && usesGeometryShader;
 	const bool usesLogicalVertexIds =
 		shaderContext->shaderType == LatteConst::ShaderType::Vertex &&
-		(usesGeometryShader || shaderContext->analyzer.useSSBOForStreamout);
+		(usesGeometryShader || rectVertexFallback || shaderContext->analyzer.useSSBOForStreamout);
     bool fetchVertexManually =
 		usesGeometryShader ||
+		rectVertexFallback ||
 		shaderContext->analyzer.useSSBOForStreamout ||
 		(shaderContext->fetchShader && shaderContext->fetchShader->mtlFetchVertexManually);
 
@@ -4233,6 +4286,24 @@ void LatteDecompiler_emitMSLShader(LatteDecompilerShaderContext* shaderContext, 
           		// Output is defined as object payload
           		src->add("object_data VertexOut& out = objectPayload.vertexOut[tid];" _CRLF);
             }
+			else if (rectVertexFallback)
+			{
+				if (rectExpand)
+				{
+					// six vertices per rectangle; each runs the shader body for the rectangle's three corners
+					src->add("uint rectFirstCorner = (vid / 6u) * 3u;" _CRLF);
+					src->add("uint rectSlot = vid % 6u;" _CRLF);
+					src->add("uint rectInstance = iid;" _CRLF);
+					src->add("VertexOut rectOuts[3];" _CRLF);
+					src->add("for (uint rectCorner = 0; rectCorner < 3u; rectCorner++) {" _CRLF);
+					src->add("uint vid = rectFirstCorner + rectCorner;" _CRLF);
+					src->add("uint iid = rectInstance;" _CRLF);
+				}
+				// streamout from rectangles is not supported here; the writes are bounds-checked away
+				if (shaderContext->analyzer.useSSBOForStreamout)
+					src->add("uint streamoutVertexIndex = 0xffffffffu;" _CRLF);
+				src->add("VertexIn in = fetchVertex(vid, iid, stageResources.indexBuffer, stageResources.indexBufferSize, stageResources.indexType, supportBuffer.baseVertex, supportBuffer.baseInstance VERTEX_BUFFERS);" _CRLF);
+			}
 			else if (shaderContext->analyzer.useSSBOForStreamout)
 			{
 				src->add("uint streamoutVertexIndex = 0xffffffffu;" _CRLF);
@@ -4508,7 +4579,14 @@ void LatteDecompiler_emitMSLShader(LatteDecompilerShaderContext* shaderContext, 
         }
 	}
 
-    if (shader->shaderType == LatteConst::ShaderType::Pixel || (shaderContext->contextRegistersNew->IsRasterizationEnabled() && !usesGeometryShader))
+    if (rectExpand)
+    {
+		// close the per-corner loop and return the corner this vertex stands for
+		src->add("rectOuts[rectCorner] = out;" _CRLF);
+		src->add("}" _CRLF);
+		_emitRectFallbackSelectCorner(shaderContext, src);
+    }
+    else if (shader->shaderType == LatteConst::ShaderType::Pixel || (shaderContext->contextRegistersNew->IsRasterizationEnabled() && !usesGeometryShader))
     {
     	// Return
         src->add("return out;" _CRLF);

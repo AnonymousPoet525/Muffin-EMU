@@ -2423,10 +2423,18 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
 
     bool usesGeometryShader = UseGeometryShader(LatteGPUState.contextNew, geometryShader != nullptr);
     if (usesGeometryShader && !m_supportsMeshShaders)
+    {
+        // Geometry shaders need mesh shaders, which this GPU does not have (rectangles have their own fallback below)
+        cemuLog_logOnce(LogType::Force, "Metal: this GPU has no mesh shaders, so draws that use a geometry shader are skipped");
         return;
+    }
+    // Rectangles without mesh shaders: the vertex function expands each one into two triangles (see UseRectVertexFallback)
+    const bool rectVertexFallback = UseRectVertexFallback(LatteGPUState.contextNew, geometryShader != nullptr);
+    if (rectVertexFallback)
+        cemuLog_logOnce(LogType::Force, "Metal: this GPU has no mesh shaders; rectangle draws go through the vertex-shader fallback");
 
-    const bool usesVertexStreamout = !usesGeometryShader && vertexShader->hasStreamoutBufferWrite;
-    bool fetchVertexManually = usesGeometryShader || usesVertexStreamout || fetchShader->mtlFetchVertexManually;
+    const bool usesVertexStreamout = !usesGeometryShader && !rectVertexFallback && vertexShader->hasStreamoutBufferWrite;
+    bool fetchVertexManually = usesGeometryShader || usesVertexStreamout || rectVertexFallback || fetchShader->mtlFetchVertexManually;
     
     
     PrepareOcclusionQueryDraw();
@@ -2893,6 +2901,16 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
         uint64 threadgroupCount = primitivesPerInstance * instanceCount;
         if (threadgroupCount > 0 && !indexMemoryMissing)
             renderCommandEncoder->drawMeshThreadgroups(MTL::Size(threadgroupCount, 1, 1), MTL::Size(verticesPerPrimitive, 1, 1), MTL::Size(1, 1, 1));
+    }
+    else if (rectVertexFallback)
+    {
+        // Six vertices (two triangles) per rectangle of three. The vertex function reads the indices and adds the base
+        // vertex and base instance itself, so the draw starts at 0 and is never indexed.
+        const bool indexMemoryMissing = hostIndexType != INDEX_TYPE::NONE && !indexAllocationMtl;
+        const uint32 sourceVertices = hostIndexType != INDEX_TYPE::NONE ? hostIndexCount : count;
+        const uint64 rectangleCount = sourceVertices / 3;
+        if (rectangleCount > 0 && !indexMemoryMissing)
+            renderCommandEncoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(rectangleCount * 6), instanceCount, NS::UInteger(0));
     }
     else if (usesVertexStreamout)
     {
@@ -4580,8 +4598,10 @@ bool MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
     if (argumentEncoder && shader->shaderType == LatteConst::ShaderType::Vertex)
     {
         const LatteFetchShader* fetchShader = LatteSHRC_GetActiveFetchShader();
+        const bool rectVertexFallback = UseRectVertexFallback(LatteGPUState.contextNew, LatteSHRC_GetActiveGeometryShader() != nullptr);
         const bool fetchVertexManually =
         usesGeometryShader ||
+        rectVertexFallback ||
         (fetchShader && fetchShader->mtlFetchVertexManually) ||
         (shader->hasStreamoutBufferWrite && !usesGeometryShader);
         if (fetchVertexManually && fetchShader)
@@ -4611,7 +4631,7 @@ bool MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
             }
         }
         
-        const bool usesLogicalVertexIds = usesGeometryShader || shader->hasStreamoutBufferWrite;
+        const bool usesLogicalVertexIds = usesGeometryShader || rectVertexFallback || shader->hasStreamoutBufferWrite;
         if (usesLogicalVertexIds)
         {
             MTL::Buffer* indexBuffer = m_state.m_drawResources.indexBuffer;
@@ -4816,4 +4836,11 @@ void MetalRenderer_RefreshPixelFormatsForMemoryProfile()
 {
     if (g_renderer && g_renderer->GetType() == RendererAPI::Metal)
         MetalRenderer::GetInstance()->RefreshPixelFormatsForMemoryProfile();
+}
+
+bool MetalRenderer_SupportsMeshShaders()
+{
+    if (!g_renderer || g_renderer->GetType() != RendererAPI::Metal)
+        return true;
+    return static_cast<MetalRenderer*>(g_renderer.get())->SupportsMeshShaders();
 }

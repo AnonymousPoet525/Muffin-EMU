@@ -616,6 +616,8 @@ namespace LatteDecompiler
 
 		    if (decompilerContext->shaderType == LatteConst::ShaderType::Vertex && usesGeometryShader)
 				decompilerContext->hasUniformVarBlock = true; // uf_verticesPerInstance
+			if (decompilerContext->shaderType == LatteConst::ShaderType::Vertex && UseRectVertexFallback(*decompilerContext->contextRegistersNew, decompilerContext->options->usesGeometryShader))
+				decompilerContext->hasUniformVarBlock = true; // baseVertex and baseInstance for the rectangle fallback
 		}
 #endif
 	}

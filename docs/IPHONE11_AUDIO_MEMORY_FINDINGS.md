@@ -502,3 +502,25 @@ v49 update installed in desktop Cemu 2.6 and no test packs applied (they match o
   zero. Cemu 2.6 does not have that fix and it is not merged upstream. MuffinEMU has it (LatteTexture.cpp, narrowed
   port), so the iPhone with v49 installed is the place to verify it.
 - An EUR v49 update (0005000E10136F00, WUP-U-ADSP) does not apply to the US game.
+
+## 8. Disney Infinity 1.0: black intros, frozen loading image, menus that stay on screen
+
+Symptoms on the iPhone 11 (v49 update installed, past the old infinite load): the studio intros are black or
+frozen, the Toy Box loading image freezes behind "use L to move your spark", and the pause menu stays drawn after it
+closes. Audio and the game itself keep running. Desktop Cemu shows the intros.
+
+What the logs showed: the movie frames do reach the GPU (about 19 colour-plane uploads per second, 1280x720 and
+640x360 R8, during the intros), no shader or pipeline failed to build, and no draw or copy was refused by the Metal
+guards. So the draws that put those frames and the 3D scene on screen were being thrown away without a trace.
+
+Cause: Wii U games draw full-screen passes (movie frames, the composite of the 3D scene) as RECTS, a primitive with
+three corners per rectangle. The Metal renderer drew RECTS through a mesh-shader stage that builds the fourth corner.
+Mesh shaders need an Apple7 GPU (A14 or later); on the A13 `draw_execute` returned before issuing any RECTS draw. Only
+the UI drawn with triangles reached the screen, and nothing ever painted over it.
+
+Fix: on GPUs without mesh shaders, RECTS go through the vertex stage (`UseRectVertexFallback`). The draw issues six
+vertices per rectangle; each vertex runs the game's vertex shader for the rectangle's three corners (fetching them
+itself, indexed or not) and returns the corner it stands for, with the fourth extrapolated exactly as the mesh-shader
+emulation does. A14 and later, and desktop GPUs, keep the mesh path unchanged. Draws with a real geometry shader still
+need mesh shaders and are still skipped on the A13; the log now says so once per session ("draws that use a geometry
+shader are skipped"), and the fallback logs once when it is used.

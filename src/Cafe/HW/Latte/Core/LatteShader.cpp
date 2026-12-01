@@ -561,6 +561,10 @@ void LatteSHRC_UpdateVSBaseHash(uint8* vertexShaderPtr, uint32 vertexShaderSize,
 			if (_activeFetchShader->mtlFetchVertexManually)
                 vsHash += 349ULL;
 		}
+		// Without mesh shaders a rectangle vertex shader expands its corners only when something is rasterized
+		// (UseRectVertexFallback), so the two cases are different shaders
+		else if (isRectVertexShader && !usesGeometryShader && !MetalRenderer_SupportsMeshShaders() && LatteGPUState.contextNew.IsRasterizationEnabled())
+			vsHash += 0x52454354ULL;
 	}
 #endif
 

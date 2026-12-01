@@ -136,6 +136,7 @@ namespace LatteDecompiler
 		// define verticesPerInstance + streamoutBufferBaseX
 		if (shader->shaderType == LatteConst::ShaderType::Vertex &&
 			(usesGeometryShader ||
+			UseRectVertexFallback(*decompilerContext->contextRegistersNew, decompilerContext->options->usesGeometryShader) ||
 			(decompilerContext->analyzer.useSSBOForStreamout && !decompilerContext->options->usesGeometryShader)))
 		{
 			src->add("int baseVertex;" _CRLF);
@@ -490,7 +491,8 @@ namespace LatteDecompiler
 
 		const bool usesLogicalVertexIds =
 			decompilerContext->shaderType == LatteConst::ShaderType::Vertex &&
-			(usesGeometryShader || decompilerContext->analyzer.useSSBOForStreamout);
+			(usesGeometryShader || decompilerContext->analyzer.useSSBOForStreamout ||
+			UseRectVertexFallback(*decompilerContext->contextRegistersNew, decompilerContext->options->usesGeometryShader));
 		if (usesLogicalVertexIds)
 		{
 			src->addFmt("const device uchar* indexBuffer [[id({})]];" _CRLF, MetalArgumentBuffer::IndexBuffer);

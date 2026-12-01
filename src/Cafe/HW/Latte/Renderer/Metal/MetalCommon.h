@@ -299,6 +299,19 @@ inline bool UseRectEmulation(const LatteContextRegister& lcr) {
     return (primitiveMode == Latte::LATTE_VGT_PRIMITIVE_TYPE::E_PRIMITIVE_TYPE::RECTS);
 }
 
+// Whether the Metal device has mesh shaders, which the geometry stage is built from. True when the Metal renderer
+// is not running, so shader code generated then keeps the mesh path. Defined in MetalRenderer.cpp.
+bool MetalRenderer_SupportsMeshShaders();
+
+// RECTS (three corners per rectangle; the fourth is derived) are drawn through the mesh-shader rectangle emulation
+// where the GPU has mesh shaders. Without them (A13 and older) the vertex function draws each rectangle itself as two
+// triangles: every invocation runs the vertex shader for the rectangle's three corners and returns the corner it
+// stands for, extrapolating the fourth. Games use RECTS for full-screen passes (movie frames, the composite of the 3D
+// scene), and every one of those draws used to be dropped on these GPUs.
+inline bool UseRectVertexFallback(const LatteContextRegister& lcr, bool hasGeometryShader) {
+    return !hasGeometryShader && UseRectEmulation(lcr) && !MetalRenderer_SupportsMeshShaders();
+}
+
 inline bool UseGeometryShader(const LatteContextRegister& lcr, bool hasGeometryShader) {
-    return hasGeometryShader || UseRectEmulation(lcr);
+    return hasGeometryShader || (UseRectEmulation(lcr) && !UseRectVertexFallback(lcr, hasGeometryShader));
 }

@@ -325,7 +325,7 @@ void MetalPipelineCompiler::InitFromState(const LatteFetchShader* fetchShader, c
     m_vertexShaderMtl = static_cast<RendererShaderMtl*>(vertexShader->shader);
     if (geometryShader)
         m_geometryShaderMtl = static_cast<RendererShaderMtl*>(geometryShader->shader);
-    else if (UseRectEmulation(lcr))
+    else if (m_usesGeometryShader && UseRectEmulation(lcr))
         m_geometryShaderMtl = rectsEmulationGS_generate(m_mtlr, vertexShader, lcr);
     else
         m_geometryShaderMtl = nullptr;
@@ -456,8 +456,8 @@ void MetalPipelineCompiler::InitFromStateRender(const LatteFetchShader* fetchSha
 	desc->vertexBuffers()->object(MetalArgumentBuffer::BindingIndex)->setMutability(MTL::MutabilityImmutable);
 	desc->fragmentBuffers()->object(MetalArgumentBuffer::BindingIndex)->setMutability(MTL::MutabilityImmutable);
 
-    // Vertex descriptor
-    if (!fetchShader->mtlFetchVertexManually && !vertexShader->hasStreamoutBufferWrite)
+    // Vertex descriptor (none when the vertex function fetches its own attributes, as the rectangle fallback does)
+    if (!fetchShader->mtlFetchVertexManually && !vertexShader->hasStreamoutBufferWrite && !UseRectVertexFallback(lcr, false))
     {
     	NS_STACK_SCOPED MTL::VertexDescriptor* vertexDescriptor = MTL::VertexDescriptor::alloc()->init();
     	for (auto& bufferGroup : fetchShader->bufferGroups)
