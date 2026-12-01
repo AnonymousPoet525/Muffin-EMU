@@ -202,6 +202,10 @@ jobs:
       - name: Unit-test the Skylanders figure format
         run: CXX=clang++ TMPDIR="$RUNNER_TEMP" bash tests/skylanders/run_tests.sh
 
+      # Skylanders / Disney Infinity catalogs, game-aware browsing and the Infinity figure format.
+      - name: Unit-test the toys-to-life catalogs
+        run: CXX=clang++ TMPDIR="$RUNNER_TEMP" bash tests/toys/run_tests.sh
+
       - name: Select full Xcode
         run: |
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer

@@ -431,8 +431,16 @@ add_library(CemuCafe
   OS/libs/nsyshid/Dimensions.h
   OS/libs/nsyshid/Infinity.cpp
   OS/libs/nsyshid/Infinity.h
+  OS/libs/nsyshid/InfinityCatalog.cpp
+  OS/libs/nsyshid/InfinityCatalog.h
+  OS/libs/nsyshid/InfinityCatalogData.inc
+  OS/libs/nsyshid/InfinityFigure.cpp
+  OS/libs/nsyshid/InfinityFigure.h
   OS/libs/nsyshid/Skylander.cpp
   OS/libs/nsyshid/Skylander.h
+  OS/libs/nsyshid/SkylanderCatalog.cpp
+  OS/libs/nsyshid/SkylanderCatalog.h
+  OS/libs/nsyshid/SkylanderCatalogData.inc
   OS/libs/nsyshid/SkylanderFigure.cpp
   OS/libs/nsyshid/SkylanderFigure.h
   OS/libs/nsyshid/SkylanderXbox360.cpp

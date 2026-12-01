@@ -325,6 +325,11 @@ namespace nsyshid::skyfigure
 
 	Game GameForFigure(uint16_t id, uint16_t variant)
 	{
+		// Magic items and adventure packs reuse low IDs across games (Imaginators chests are
+		// 235/0x5xxx), so their release-year code wins when it is set.
+		const Kind kind = ClassifyKind(id);
+		if ((kind == Kind::MagicItem || kind == Kind::AdventurePack) && (variant >> 12) >= 1 && (variant >> 12) <= 5)
+			return Game((variant >> 12) + 1);
 		if (id < 100) return Game::SpyrosAdventure;
 		if (id < 200) return Game::Giants;
 		if (id < 207) return Game::SpyrosAdventure; // Anvil Rain .. Winged Boots
@@ -357,6 +362,10 @@ namespace nsyshid::skyfigure
 													Element::Dark, Element::Light, Element::Kaos};
 		if (id >= 210 && id <= 220)
 			return kTrapElements[id - 210];
+		// Creation Crystals follow the same element order (680 Magic .. 689 Light). Verified
+		// against 196 real crystal dumps sorted by element and portalsync's figure details.
+		if (id >= 680 && id <= 689)
+			return kTrapElements[id - 680];
 		return Element::Unknown;
 	}
 
