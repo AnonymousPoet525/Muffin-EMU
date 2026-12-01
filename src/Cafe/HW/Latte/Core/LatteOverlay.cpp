@@ -138,7 +138,11 @@ void LatteOverlay_renderOverlay(ImVec2& position, ImVec2& pivot, sint32 directio
 				ImGui::Text("RAM: %dMB", g_state.ram_usage);
 
 			if(config.overlay.vram_usage && g_state.vramUsage != -1 && g_state.vramTotal != -1)
+#if BOOST_OS_IOS
+				ImGui::Text("GPU memory: %dMB of the app's %dMB RAM limit", g_state.vramUsage, g_state.vramTotal);
+#else
 				ImGui::Text("VRAM: %dMB / %dMB", g_state.vramUsage, g_state.vramTotal);
+#endif
 
 			if (config.overlay.debug)
 			{
