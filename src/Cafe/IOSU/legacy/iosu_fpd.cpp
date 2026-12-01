@@ -1411,8 +1411,12 @@ namespace iosu
 			{
 				if (numVecIn != 2 || numVecOut != 0)
 					return FPResult_InvalidIPCParam;
-				if (!g_fpd.nexFriendSession)
-					return FPResult_RequestFailed;
+				// The friend service keeps the console's own presence whether or not it is connected to the friend server, and
+				// sends it once a session exists. Failing here when offline (no NNID, online mode off, or the server unreachable)
+				// is not what the console does: Disney Infinity 1.0 calls UpdateGameMode every frame after its start-up
+				// dialogs and waits for it to succeed, so it never left the IN loading screen when played offline, on desktop
+				// Cemu as on iOS. Offline the presence is now stored locally and the call succeeds, like the read-only calls
+				// above that return an empty friend list without a session.
 				DeclareInputPtr(gameMode, iosu::fpd::GameMode, 1, 0);
 				uint32 messageLength = vecIn[1].size / sizeof(uint16be);
 				if(messageLength == 0 || (vecIn[1].size%sizeof(uint16be)) != 0)
@@ -1423,7 +1427,8 @@ namespace iosu
 				DeclareInputPtr(gameModeMessage, uint16be, messageLength, 1);
 				messageLength--;
 				GameModeToNexPresence(gameMode, &g_fpd.myPresence);
-				g_fpd.nexFriendSession->updateMyPresence(g_fpd.myPresence);
+				if (g_fpd.nexFriendSession)
+					g_fpd.nexFriendSession->updateMyPresence(g_fpd.myPresence);
 				// todo - message
 				return FPResult_Ok;
 			}
