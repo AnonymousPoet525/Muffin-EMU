@@ -384,3 +384,68 @@ Both logs show `Metal: memory is low (~520 MB left), deleted 2 unused textures` 
 - **What wasn't read.** File *contents* are zstd-compressed, and no zstd library that a native Windows program can use
   is installed here. So the RPX, the Bink headers and FMOD's settings weren't read.
 - **No desktop comparison.** Desktop Cemu isn't installed on this PC.
+
+### Desktop Cemu comparison (tester's own PC, same game files)
+
+| Problem | Desktop Cemu | iPhone 11 | Consequence |
+| --- | --- | --- | --- |
+| Disney Infinity 1.0 stays on the IN loading screen | **Same stall** | Stall | A shared Cemu/game-compatibility problem, not the A13 or Metal. Look at system-service emulation, account/offline paths and the base first. |
+| Swap Force bass-heavy, muddy, layered audio | Sounds right | Wrong | Something that differs on the phone. This is either the iOS output stage or how the emulated game runs on the phone. |
+
+The tester's desktop Cemu version and settings are not recorded yet: version, Infinity Base emulation on or off, any figure placed, online mode.
+
+**Swap Force: the iOS output stage was re-read end to end.**
+
+- The RemoteIO input format is interleaved float32 stereo at 48 kHz, written to buffer 0.
+- The render callback clears the buffer before any stream adds into it. Nothing is summed twice.
+- Each stream is added once.
+- At 48 kHz, samples pass through untouched at the default volume (unit-tested).
+- The session is Playback, so no voice processing is applied.
+- The default level is unity on iOS and half (volume/100) on desktop, so the phone is 6 dB louder at the same setting. That changes loudness, not tone, and the game's 16-bit mix never exceeds full scale on its own.
+
+No defect was found by reading.
+
+The other phone-only difference is how the game runs: all three emulated cores share one host thread, and the device was thermally throttled. The single-core time slice is the same as upstream (45,000 instructions), and gameplay CPU load was 40–85%, so starvation is plausible but not shown.
+
+The next device log decides it:
+
+- `Game audio streams … replayed old samples` above a few percent means the game's mix is starving.
+- Zero means the cause is downstream of the emulated mix.
+
+A **Record audio** capture (HOME menu) taps the TV mix before the iOS output stage: if the recording is clean, the output stage is at fault.
+
+**Disney Infinity 1.0: upstream status.**
+
+- [cemu-project/Cemu#1620](https://github.com/cemu-project/Cemu/issues/1620): the maintainers say the 102-1021 dialog is expected (Disney's service is gone) and unrelated to the black screen, which is a known graphics issue. That graphics issue is what PR #2007 (already ported here, narrowed) addresses.
+- The Cemu wiki lists 1.0 as Playable on Cemu 2.7 with an emulated base.
+- [#2135](https://github.com/cemu-project/Cemu/issues/2135) (all libcurl requests sent as GET) was fixed upstream. Disney Infinity 1.0 made no nlibcurl requests in the iPhone log, so it isn't involved here.
+- [PR #2010](https://github.com/cemu-project/Cemu/pull/2010) (GX2SetTVEnable/DRCEnable/TVScale) only removes log noise; its author states behaviour is unchanged.
+
+**Game files read with zstd** (zstd 1.6.0 source from the official facebook/zstd release, SHA-256 checked, built locally; kept outside the repository).
+
+- Metadata from `app.xml`:
+  - Disney Infinity: title 00050000-10132900, title version 1, SDK 2.08.11, base only.
+  - Swap Force: title 00050000-10139200, version 0, SDK 2.08.13, base only.
+- Bink headers:
+
+| File | Format | Size | Frame rate | Frames | Alpha plane | Audio tracks |
+| --- | --- | --- | --- | --- | --- | --- |
+| Disney Infinity `avlogo.bik` | Bink 1 "i" | 1280×720 | 29.97 | 302 | no | 1 |
+| Disney Infinity `logo_hi_wiu.bik` | Bink 1 "i" | 640×480 | 30 | 261 | no | 1 |
+| Disney Infinity `fe_attract.bik` | Bink 1 "i" | 1280×720 | 29.97 | 1396 | no | 2 |
+| Swap Force `NovaLogo.bik` | Bink 1 "i" | 1280×720 | 29.97 | 223 | no | 1 |
+
+  Both games use the same Bink revision and the same frame layout, and no black intros were reported in Swap Force. So a general Bink or YUV-texture problem in the Metal path is unlikely. Disney Infinity's black intros more likely pass through its own scene pipeline, such as the auto-exposure multiply that PR #2007 is about. To check:
+  - whether the intros are black on desktop Cemu too
+  - the texture-format line in the next hang report
+
+- **System functions the executables import that Cemu does not implement.** Each of these returns 0 without doing anything, on desktop and iOS alike.
+  - Disney Infinity:
+    - `nn_fp GetMyPresence`, `nn_fp ResultToErrorCode`
+    - `UCOpen`/`UCClose`, `OSGetCurrentContext`, `NSSLInit`/`NSSLFinish`
+    - `GX2SetTVEnable`/`GX2SetDRCEnable`/`GX2SetTVScale`
+    - `AXSetMaxVoices`, `AXRegisterExceedCallback`
+    - shutdown and debug calls
+  - Swap Force: the same family, plus `ACConnect`, `OSSendAppSwitchRequest` and the tessellation setters.
+
+  `GetMyPresence` is the most plausible link to an account/online loop: Cemu's friend service has the data but doesn't export the call. It is unconfirmed until the new hang report shows which call the game thread spins on.
