@@ -758,10 +758,11 @@ bool MetalRenderer::GetVRAMInfo(int& usageInMB, int& totalInMB) const
 {
 #if BOOST_OS_IOS
     // An iPhone has no separate video memory: every GPU allocation (textures, buffers, the buffer cache, staging) is
-    // ordinary RAM counted against the app's memory limit. Subtracting the CPU-shared buffers, as the desktop path does,
-    // left almost nothing and read as "the GPU uses no memory". Report all of it, against the app's limit (what is in
-    // use plus what iOS still allows before it closes the app).
-    usageInMB = (int)(m_device->currentAllocatedSize() / 1024 / 1024);
+    // ordinary RAM counted against the app's memory limit, so the total shown is that limit (what is in use plus what
+    // iOS still allows before it closes the app), not Metal's recommended working set. currentAllocatedSize() also
+    // counts the guest memory Metal maps so the GPU can read it (about 1 GB, the game's own memory, not extra), which is
+    // left out as on desktop.
+    usageInMB = (int)((m_device->currentAllocatedSize() - m_memoryManager->GetHostAllocationSize()) / 1024 / 1024);
     task_vm_info_data_t vmInfo{};
     mach_msg_type_number_t count = TASK_VM_INFO_REV1_COUNT;
     uint64 footprint = 0;

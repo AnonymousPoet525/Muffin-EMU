@@ -817,7 +817,7 @@ const char* cemu_bridge_memory_report_text(void) {
     if (w.memStatsValid.load())
     {
         snprintf(line, sizeof(line), "\nGPU: %u MB (textures %u = %u MB, buffers %u MB, staging %u MB, readback %u MB), evicted %u",
-                 (unsigned)w.memDeviceMB.load(), (unsigned)w.memTextureCount.load(), (unsigned)w.memTextureMB.load(),
+                 gpuOwnMB, (unsigned)w.memTextureCount.load(), (unsigned)w.memTextureMB.load(),
                  (unsigned)w.memBufferCacheMB.load(), (unsigned)w.memStagingMB.load(), (unsigned)w.memReadbackMB.load(),
                  (unsigned)w.texturesEvicted.load());
         text += line;
