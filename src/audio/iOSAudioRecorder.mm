@@ -4,6 +4,7 @@
 
 #include "iOSAudioRecorder.h"
 #include "AudioRingBuffer.h"
+#include "Cemu/Logging/CemuLogging.h"
 #import <AVFoundation/AVFoundation.h>
 #include <algorithm>
 #include <atomic>
@@ -104,10 +105,32 @@ namespace
 						failed = true;
 				}
 			}
-			// Releasing the file is what finishes it: the encoder writes the closing data (and, for M4A,
-			// the index the file cannot be played without) when the object goes away.
+			// Closing writes the encoder's last packets and, for M4A, the index (moov) the file cannot be played
+			// without. That used to be left to the object being released, and a recording from an iPhone 11 came
+			// back with its audio but no index at all: nothing could open it. iOS 18 has an explicit close;
+			// older systems still finish on release.
+			if (file)
+			{
+				if (@available(iOS 18.0, *))
+					[file close];
+			}
 			pcm = nil;
 			file = nil;
+		}
+		// Check the result the way a player would see it, so a recording that cannot be opened is in the log.
+		@autoreleasepool
+		{
+			NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+			const uint32_t rate = s_rate.load(std::memory_order_relaxed);
+			const double seconds = rate ? (double)s_framesWritten.load(std::memory_order_relaxed) / rate : 0.0;
+			NSError* error = nil;
+			AVAudioFile* check = [[AVAudioFile alloc] initForReading:url error:&error];
+			if (check)
+				cemuLog_log(LogType::Force, "Audio recording finished: {:.1f} s recorded, {:.1f} s readable", seconds,
+					check.processingFormat.sampleRate > 0 ? (double)check.length / check.processingFormat.sampleRate : 0.0);
+			else if (seconds > 0.0)
+				cemuLog_log(LogType::Force, "Audio recording finished: {:.1f} s recorded, but the file cannot be opened ({})", seconds,
+					error ? error.localizedDescription.UTF8String : "unknown error");
 		}
 	}
 }
