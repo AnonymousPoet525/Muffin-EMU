@@ -17,19 +17,23 @@ import UIKit
 /// Thermal settings and state that other code reads from anywhere. Outside the main-actor class below
 /// so RenderScale.current and the Advanced registry can use them without hopping actors.
 enum ThermalSettings {
+    /// Where older builds remembered the person's Resolution while they held it at battery saver
+    /// when hot. Nothing writes it any more (Resolution only scales the presented picture, so
+    /// lowering it never took work off the emulated GPU); ThermalMonitor reads it once at start to
+    /// give back a Resolution an older build left at battery saver.
     static let scaleKey = "muffin.thermal.scaleBeforeThrottle"
 
-    /// The remembered Resolution is stored for as long as a throttle is in effect.
+    /// Whether an older build's remembered Resolution is still stored (until ThermalMonitor restores it).
     static var isHoldingScale: Bool { UserDefaults.standard.string(forKey: scaleKey) != nil }
 
-    /// Which thermal state starts the automatic cool-down (Settings > CPU, Advanced mode).
+    /// The "Cool down starts at" choice older builds offered. The cool-down no longer depends on
+    /// it (it acts only at `.critical`), and Settings no longer shows it. The key and values stay
+    /// so the Advanced registry and settings backups keep accepting them.
     static let thresholdKey = "muffin.thermal.coolDownThreshold"
     static let defaultThreshold = Threshold.serious
 
     enum Threshold: String, CaseIterable, Identifiable {
-        /// iOS has started to throttle. The default: lowering the pixel count gives frames back.
         case serious
-        /// iOS is throttling hard. The game keeps full quality for longer.
         case critical
 
         var id: String { rawValue }
@@ -40,13 +44,6 @@ enum ThermalSettings {
             case .critical: return "Critical"
             }
         }
-
-        var summary: String {
-            switch self {
-            case .serious:  return "Cools down as soon as iOS starts slowing the device."
-            case .critical: return "Waits until iOS is slowing the device hard. The game keeps its quality longer, and may stutter or run hot first."
-            }
-        }
     }
 
     static var threshold: Threshold {
@@ -54,13 +51,14 @@ enum ThermalSettings {
     }
 }
 
-/// Reads `ProcessInfo.thermalState` and, when the device gets hot, lowers Render Scale to
-/// battery saver and (at `.critical`) slows the emulated cores until it cools.
+/// Reads `ProcessInfo.thermalState` and, at `.critical`, slows the emulated cores a little
+/// (a short sleep per reschedule) until it cools.
 ///
-/// The response is Render Scale rather than core count because core count is fixed when the
-/// title's host threads start, while Render Scale takes effect on the next frame. At
-/// `.serious` and above iOS is already throttling the CPU and GPU, so rendering fewer pixels
-/// at a stable rate beats rendering more at a collapsing one.
+/// It no longer touches Resolution. Resolution only scales the surface the finished picture
+/// is presented into; the emulated GPU draws at the same internal resolution whatever it is
+/// set to, so dropping it to battery saver when hot took no work off the emulation and was
+/// measured as slightly slower. Core count is not used either: it is fixed when the title's
+/// host threads start.
 @MainActor
 final class ThermalMonitor: ObservableObject {
     static let shared = ThermalMonitor()
@@ -71,8 +69,8 @@ final class ThermalMonitor: ObservableObject {
 
     @Published private(set) var state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
 
-    /// The scale the user actually chose, remembered so it can be restored exactly when
-    /// the device cools.
+    /// The scale the user chose before an older build held Resolution at battery saver. Only
+    /// read (and cleared) at start now; see `restoreScaleIfKilledWhileThrottled`.
     private var userChosenScale: RenderScale? {
         get { RenderScale(rawValue: UserDefaults.standard.string(forKey: Self.scaleBeforeThrottleKey) ?? "") }
         set {
@@ -84,15 +82,17 @@ final class ThermalMonitor: ObservableObject {
         }
     }
 
-    /// Persisted so a restore survives the app being killed while hot; otherwise Render Scale
-    /// would stay pinned at battery saver with nothing remembering the previous value.
+    /// Persisted by older builds so a restore survived the app being killed while hot.
     private static let scaleBeforeThrottleKey = ThermalSettings.scaleKey
-    private var isThrottling = false
+    /// Whether the cool-down is in effect: set when the critical-state sleep starts, cleared
+    /// when the device has stayed below `.critical` for the cool-down delay (the sleep itself
+    /// is lifted at once), when the setting is switched off, or when the title stops.
+    private var isCoolingDown = false
     private var observing = false
 
     /// Told, in words for a player, when the automatic response starts or ends. GameManager
-    /// shows it over the game; the response used to lower the picture quality with no sign
-    /// at all. Not called for the title stopping or the setting being switched off.
+    /// shows it over the game. Not called for the title stopping or the setting being
+    /// switched off.
     var onNotice: (@MainActor (String) -> Void)?
 
     private init() {}
@@ -112,8 +112,9 @@ final class ThermalMonitor: ObservableObject {
         }
     }
 
-    /// Undoes a throttle the app never got to release. If the key is set on a cold start,
-    /// the last run was killed mid-throttle and the stored render scale is ours.
+    /// Undoes a battery-saver hold an older build never got to release. If the key is set on a
+    /// cold start, that run was killed mid-throttle and the stored render scale is the old
+    /// build's, not the person's. This build never sets the key, so this runs at most once.
     private func restoreScaleIfKilledWhileThrottled() {
         guard let chosen = userChosenScale else { return }
         UserDefaults.standard.set(chosen.rawValue, forKey: RenderScale.storageKey)
@@ -121,8 +122,9 @@ final class ThermalMonitor: ObservableObject {
         cemu_bridge_log_line("iOS thermal: last run ended while throttled; restored render scale to \(chosen.rawValue)")
     }
 
-    /// The threshold was changed in Settings: apply it to the state the device is in now.
-    func thresholdChanged() {
+    /// "Cool down automatically" was switched in Settings: apply it to the state the device is
+    /// in now, so switching it off mid-cool-down lifts the slow-down at once.
+    func settingChanged() {
         applyAutoThrottleIfNeeded()
     }
 
@@ -141,6 +143,9 @@ final class ThermalMonitor: ObservableObject {
                 Task { @MainActor in self?.thermalStateChanged() }
             }
         cemu_bridge_log_line("iOS thermal: monitoring started, state \(description)")
+        // A device that is already critical when monitoring starts sends no change
+        // notification, so act on the state it is in now.
+        applyAutoThrottleIfNeeded()
     }
 
     private func thermalStateChanged() {
@@ -151,9 +156,9 @@ final class ThermalMonitor: ObservableObject {
         applyAutoThrottleIfNeeded()
     }
 
-    /// Microseconds of sleep per reschedule for each emulated core. `.serious` doesn't sleep
-    /// (iOS has already lowered the clocks and the resolution drop is the relief);
-    /// `.critical` uses a small sleep to get out of the danger zone quickly.
+    /// Microseconds of sleep per reschedule for each emulated core. `.serious` doesn't sleep:
+    /// iOS has already lowered the clocks there. `.critical` uses a small sleep to get out of
+    /// the danger zone quickly.
     private func throttleMicros(for state: ProcessInfo.ThermalState) -> UInt32 {
         switch state {
         case .serious:  return 0
@@ -164,77 +169,58 @@ final class ThermalMonitor: ObservableObject {
 
     private func applyAutoThrottleIfNeeded() {
         guard autoThrottleEnabled else {
-            // Turning the setting off mid-throttle has to unwind, not freeze in place.
+            // Turning the setting off mid-cool-down has to unwind, not freeze in place.
             cooldownTask?.cancel()
             cooldownTask = nil
-            if isThrottling { unwind(reason: "auto-reduce turned off") }
+            if isCoolingDown { unwind(reason: "auto cool-down turned off") }
             return
         }
 
-        // Serious and critical by default; with the threshold on Critical, only critical.
-        let shouldThrottle = state == .critical || (state == .serious && ThermalSettings.threshold == .serious)
-
-        // Re-applied on every change while hot so .serious -> .critical escalates.
-        let micros: UInt32 = shouldThrottle ? throttleMicros(for: state) : 0
+        // Re-applied on every change, so the sleep starts at .critical and is lifted as soon
+        // as the device drops below it.
+        let micros = throttleMicros(for: state)
         cemu_bridge_set_thermal_throttle_micros(micros)
 
-        if shouldThrottle && !isThrottling {
-            // Remember the user's choice before overwriting it.
-            userChosenScale = RenderScale.storedChoice
-            // Battery saver, and only from .serious upward.
-            UserDefaults.standard.set(RenderScale.battery.rawValue, forKey: RenderScale.storageKey)
-            isThrottling = true
-            DisplayRouter.shared.reapplyRenderScale(reason: "thermal state \(description)")
-            cemu_bridge_log_line("iOS thermal: reduced render scale to battery saver while hot")
-            onNotice?("The device is hot, so MuffinEMU made the picture softer to keep the game running. It goes back when the device cools.")
+        if micros > 0 {
             cooldownTask?.cancel()
             cooldownTask = nil
-        } else if shouldThrottle {
-            cooldownTask?.cancel()
-            cooldownTask = nil
-        } else if isThrottling && cooldownTask == nil {
+            if !isCoolingDown {
+                isCoolingDown = true
+                cemu_bridge_log_line("iOS thermal: slowing the emulated cores (\(micros) us per reschedule) while \(description)")
+                onNotice?("The device is very hot, so MuffinEMU is slowing the game a little to let it cool. It goes back to full speed when the device cools.")
+            }
+        } else if isCoolingDown && cooldownTask == nil {
+            // The sleep is already lifted above; the notice waits until the device has stayed
+            // below critical for a while, so a device hovering at the edge doesn't flood the screen.
             cooldownTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
                 guard let self, !Task.isCancelled else { return }
                 self.cooldownTask = nil
-                guard self.isThrottling else { return }
+                guard self.isCoolingDown else { return }
                 self.unwind(reason: "cooled to \(self.description)")
-                self.onNotice?("The device has cooled down. The picture is back to normal.")
+                self.onNotice?("The device has cooled down. The game is back to full speed.")
             }
         }
     }
 
     private var cooldownTask: Task<Void, Never>?
 
-    /// Puts everything back. Shared by every exit path: cooling down, the setting being
-    /// switched off, and the title stopping.
+    /// Ends the cool-down. Shared by cooling down and the setting being switched off.
     private func unwind(reason: String) {
         cemu_bridge_set_thermal_throttle_micros(0)
-        restoreChosenScale()
-        isThrottling = false
-        DisplayRouter.shared.reapplyRenderScale(reason: "thermal: \(reason)")
-        cemu_bridge_log_line("iOS thermal: released the governor and restored the chosen render scale (\(reason))")
+        isCoolingDown = false
+        cemu_bridge_log_line("iOS thermal: released the governor (\(reason))")
     }
 
-    /// Puts the remembered Resolution back, unless the user picked a different one while
-    /// throttled (then their new choice stands).
-    private func restoreChosenScale() {
-        if let restored = userChosenScale, RenderScale.storedChoice == .battery {
-            UserDefaults.standard.set(restored.rawValue, forKey: RenderScale.storageKey)
-        }
-        userChosenScale = nil
-    }
-
-    /// Called when a title stops (and before a settings reset), so a throttle is never left
-    /// holding the user's Render Scale at battery saver.
+    /// Called when a title stops (and before a settings reset), so the governor is never left
+    /// armed for the next title.
     func titleStopped() {
         cooldownTask?.cancel()
         cooldownTask = nil
         // Cleared unconditionally: the governor is a C++ atomic that outlives any one title.
         cemu_bridge_set_thermal_throttle_micros(0)
-        guard isThrottling else { return }
-        restoreChosenScale()
-        isThrottling = false
-        cemu_bridge_log_line("iOS thermal: title stopped while throttled; governor released and render scale restored")
+        guard isCoolingDown else { return }
+        isCoolingDown = false
+        cemu_bridge_log_line("iOS thermal: title stopped during a cool-down; governor released")
     }
 }

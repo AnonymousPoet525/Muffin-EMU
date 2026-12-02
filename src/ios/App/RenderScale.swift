@@ -54,13 +54,15 @@ enum RenderScale: String, CaseIterable, Identifiable {
         }
     }
 
-    /// One line, in the UI, saying what this costs and what it buys.
+    /// One line, in the UI, saying what this costs and what it buys. Every value changes only the
+    /// size the finished picture is shown at on this screen; the game itself is drawn at the same
+    /// internal resolution whichever is chosen, so none of them makes the emulation faster.
     var summary: String {
         switch self {
-        case .native:   return "Sharpest. Four times the pixels of Balanced, and the shortest battery life."
-        case .high:     return "Slightly softer than Native, noticeably cheaper to draw."
-        case .balanced: return "Still above the Wii U's own 720p. The best trade on most games."
-        case .battery:  return "Softest, coolest, longest-running. Use it when a game won't hold its frame rate."
+        case .native:   return "Shows the picture at the screen's full sharpness. The game itself is drawn at the same resolution whatever this is set to."
+        case .high:     return "Shows the picture slightly softer than Native, with a smaller final image to scale."
+        case .balanced: return "Shows the picture at about the Wii U's own 720p or above. The game itself is drawn at the same resolution either way."
+        case .battery:  return "Shows the picture softest. Only the final image is smaller: the game is drawn at the same resolution, so it won't raise the frame rate."
         }
     }
 
@@ -73,9 +75,9 @@ enum RenderScale: String, CaseIterable, Identifiable {
         return value
     }
 
-    /// What the picture is drawn at now: the running game's own Resolution if it has one (Advanced mode,
-    /// see ActiveGameSettings), otherwise `storedChoice`. While the thermal governor is holding Resolution at
-    /// battery saver, that wins over the game's own.
+    /// What the picture is presented at now: the running game's own Resolution if it has one (Advanced mode,
+    /// see ActiveGameSettings), otherwise `storedChoice`. While an older build's thermal hold is still stored
+    /// (ThermalSettings.isHoldingScale, cleared by ThermalMonitor at start), `storedChoice` wins over the game's own.
     static var current: RenderScale {
         if !ThermalSettings.isHoldingScale,
            let own = ActiveGameSettings.overrides.renderScale.flatMap(RenderScale.init(rawValue:)) {
@@ -137,8 +139,8 @@ enum OneCoreMode {
 /// Speed before picture quality. On, the bridge builds shaders without strict multiply, always
 /// compiles them in the background and skips crash breadcrumbs (see
 /// cemu_bridge_set_favour_performance), and the app presents the picture at Balanced at most with
-/// linear scaling. It never writes `RenderScale.storageKey`: ThermalMonitor already uses that key
-/// to remember the person's own choice while it throttles, so the cap is applied on read instead.
+/// linear scaling. It never writes `RenderScale.storageKey`, which holds the person's own choice, so the
+/// cap is applied on read instead.
 /// Favour accuracy wins for everything but the resolution cap, which is global (it changes only the
 /// presented picture, never the emulation).
 enum FavourPerformance {

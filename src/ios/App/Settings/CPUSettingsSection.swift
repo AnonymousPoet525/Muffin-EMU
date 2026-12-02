@@ -12,7 +12,6 @@ struct CPUSettingsSection: View {
     @AppStorage(OneCoreMode.storageKey) private var oneCoreMode = OneCoreMode.defaultValue
     @AppStorage(CoreMode.storageKey) private var coreModeRaw = CoreMode.current.rawValue
     @AppStorage(ThermalMonitor.autoThrottleKey) private var autoReduceWhenHot = ThermalMonitor.autoThrottleDefault
-    @AppStorage(ThermalSettings.thresholdKey) private var coolDownThresholdRaw = ThermalSettings.defaultThreshold.rawValue
     @ObservedObject private var thermal = ThermalMonitor.shared
     @AppStorage(HeatDisplayMode.storageKey) private var heatDisplayMode = HeatDisplayMode.word.rawValue
     @AppStorage(SettingsMode.storageKey) private var settingsModeRaw = SettingsMode.defaultValue.rawValue
@@ -144,38 +143,21 @@ struct CPUSettingsSection: View {
                 }
             }
 
-            // On by default: at .serious iOS is already throttling, so lowering the pixel count
-            // gives frames back.
+            // On by default. Only acts at .critical, with a short sleep per reschedule on the
+            // emulated cores (see ThermalMonitor). It never changes Resolution: that only scales
+            // the presented picture and takes no work off the emulation.
             Toggle(isOn: $autoReduceWhenHot) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Cool down automatically")
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    Text("When iOS reports the device is overheating, lowers resolution and CPU load until it cools.")
+                    Text("When iOS reports the device is critically hot, slows the emulated CPU a little until it cools. Resolution is left alone.")
                         .font(.system(size: 12))
                         .foregroundColor(MuffinTheme.secondaryText)
                 }
             }
             .tint(MuffinTheme.accentText)
-
-            // When the cool-down starts: Advanced mode only (see AdvancedSettings).
-            if advanced && autoReduceWhenHot {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Cool down starts at")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    Picker("Cool down starts at", selection: $coolDownThresholdRaw) {
-                        ForEach(ThermalSettings.Threshold.allCases) { threshold in
-                            Text(threshold.title).tag(threshold.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: coolDownThresholdRaw) { _ in
-                        thermal.thresholdChanged()
-                    }
-                    Text((ThermalSettings.Threshold(rawValue: coolDownThresholdRaw) ?? ThermalSettings.defaultThreshold).summary)
-                        .font(.system(size: 12))
-                        .foregroundColor(MuffinTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            .onChange(of: autoReduceWhenHot) { _ in
+                thermal.settingChanged()
             }
 
             // Memory profile: real budgets in the core (DeviceCaps::MemoryProfile), applied at the next game start.
@@ -256,9 +238,9 @@ struct CPUSettingsSection: View {
             SettingsSectionHeader("CPU", icon: "cpu", accent: .core)
         } footer: {
             InfoButton.footer(
-                "Changes to the CPU switches apply the next time you start a game. Cool down automatically only acts when the device overheats; One-core mode is the always-on version.",
+                "Changes to the CPU switches apply the next time you start a game. Cool down automatically only acts when the device is critically hot; One-core mode is the always-on way to run cooler.",
                 title: "CPU",
-                text: "The recompiler needs a JIT enabler (StikJIT, SideStore or LiveContainer). Without one the interpreter runs instead, which is much slower; the CPU line above shows which you got.\n\nFavour accuracy is slower but can fix a game that glitches, desyncs or crashes. It also builds every shader before it is needed, whatever Compile shaders in the background is set to.\n\nFavour performance is the opposite trade: everything runs as fast as MuffinEMU can make it, and some quality goes. The picture is drawn at Balanced at most with linear scaling, so it's softer. Shaders skip the Wii U's exact multiply rule, which is faster but can make lighting or shadows look wrong in some games. Shaders always compile in the background, so things can pop in for a moment instead of the game pausing. Crash reports carry less detail. Favour accuracy and Favour performance turn each other off, and a game set to favour accuracy in its own options still does.\n\nCool down automatically acts when iOS reports the device is overheating, and Device heat shows that same state. In Advanced mode, Cool down starts at picks the point: Serious (the default) acts as soon as iOS starts throttling, Critical waits until iOS is throttling hard.\n\nThe recompiler, Favour accuracy, Favour performance, One-core mode and CPU cores apply the next time you start a game.")
+                text: "The recompiler needs a JIT enabler (StikJIT, SideStore or LiveContainer). Without one the interpreter runs instead, which is much slower; the CPU line above shows which you got.\n\nFavour accuracy is slower but can fix a game that glitches, desyncs or crashes. It also builds every shader before it is needed, whatever Compile shaders in the background is set to.\n\nFavour performance is the opposite trade: everything runs as fast as MuffinEMU can make it, and some quality goes. The picture is shown at Balanced at most with linear scaling, so it's softer (this changes only the presented picture, not the resolution the game is drawn at). Shaders skip the Wii U's exact multiply rule, which is faster but can make lighting or shadows look wrong in some games. Shaders always compile in the background, so things can pop in for a moment instead of the game pausing. Crash reports carry less detail. Favour accuracy and Favour performance turn each other off, and a game set to favour accuracy in its own options still does.\n\nCool down automatically acts when iOS reports the device is critically hot (Device heat shows that same state): it slows the emulated CPU a little until the device drops below critical, and tells you when it starts and when the device has cooled. It does not change Resolution, which only sets the size the picture is shown at and would not take any work off the game. When iOS reports Serious, iOS itself is already slowing the device, and MuffinEMU leaves things as they are.\n\nThe recompiler, Favour accuracy, Favour performance, One-core mode and CPU cores apply the next time you start a game.")
         }
         .foregroundColor(MuffinTheme.brownDarkest)
     }
@@ -304,8 +286,15 @@ private struct CPUModeRow: View {
     }
 }
 
-/// Settings > CPU > Memory profile. Each value changes real budgets in the core (see DeviceCaps::MemoryProfile in
-/// src/Common/DeviceCapabilities.h); pushed to the engine before every boot.
+/// Settings > CPU > Memory profile. Pushed to the engine before every boot. What each value changes (see
+/// DeviceCaps::ComputeBudgets in src/Common/DeviceCapabilities.h, and m_preferUncompressedBC in MetalCommon.h):
+///   Low Memory:  buffer cache x3/4, staging chunk and readback ring halved, eviction marks 10 points earlier
+///                (critical 5), idle-eviction age 2 s, and so a slightly smaller boot-headroom requirement.
+///   Balanced:    the device tier's budgets unchanged.
+///   Performance: staging chunk doubled (64 MB cap), eviction marks 5 points later (critical 2), idle-eviction
+///                age 10 s, and BC textures decoded to uncompressed instead of re-encoded to ASTC on GPUs
+///                without BC support. The buffer cache and readback ring are unchanged.
+/// The summaries below must stay in step with those values.
 enum MemoryProfileSetting: Int, CaseIterable, Identifiable {
     case lowMemory = 0
     case balanced = 1
@@ -327,11 +316,11 @@ enum MemoryProfileSetting: Int, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .lowMemory:
-            return "Smaller GPU caches and earlier texture clean-up. For big games that close on their own: fewer out-of-memory closes, a little more stutter. Applies from the next game you start."
+            return "A GPU buffer cache a quarter smaller, half-size upload and readback buffers, and unused textures cleaned up sooner (while more memory is still free, and once idle for 2 seconds instead of 5). Can mean fewer out-of-memory closes in big games, at the cost of reloading textures more often, which can stutter. Applies from the next game you start."
         case .balanced:
-            return "Recommended. The memory budgets chosen for this device. Applies from the next game you start."
+            return "Recommended. The memory budgets chosen for this device, unchanged. Applies from the next game you start."
         case .performance:
-            return "Keeps textures in memory longer, uploads in bigger chunks, and on GPUs without BC texture support (such as the iPhone 11's A13) loads them uncompressed instead of re-encoding: no texture-load freezes, but several hundred MB more memory in big games. Use it for games with memory to spare; watch for the game closing on its own on 4 GB devices. Applies from the next game you start."
+            return "Upload buffers twice the size (up to 64 MB), unused textures kept longer (cleaned up only when less memory is free, and once idle for 10 seconds instead of 5), and on GPUs without BC texture support (such as the iPhone 11's A13) BC textures loaded uncompressed instead of re-encoded: fewer texture-load hitches, but those textures take 4 to 8 times the memory. The GPU buffer cache stays the same size. Watch for big games closing on their own on 4 GB devices. Applies from the next game you start."
         }
     }
 
