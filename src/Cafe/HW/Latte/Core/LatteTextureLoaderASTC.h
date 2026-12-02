@@ -7,6 +7,7 @@
 #include "Common/DeviceCapabilities.h"
 #include "astcenc.h"
 #include "LatteTextureDiskCacheASTC.h"
+#include "Cafe/HW/Latte/Core/PerfTelemetry.h"
 #include <cstring>
 
 static inline uint8 astcFloatToUNorm8(float v)
@@ -339,7 +340,10 @@ static void decodeBandsAndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputD
     {
         cacheKey = astcSourceKey(tl, profile, kind);
         if (LatteASTCDiskCache::Lookup(cacheKey, outputData, outputSize))
+        {
+            PerfTelemetry::Get().astcCacheHits.fetch_add(1, std::memory_order_relaxed);
             return;
+        }
     }
 
     const size_t rowBytes = (size_t)width * 4u;
@@ -358,6 +362,7 @@ static void decodeBandsAndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputD
             return; // a failed encode is never stored
         }
     }
+    PerfTelemetry::Get().astcConversions.fetch_add(1, std::memory_order_relaxed);
     if (useCache)
         LatteASTCDiskCache::Store(cacheKey, outputData, outputSize);
 }

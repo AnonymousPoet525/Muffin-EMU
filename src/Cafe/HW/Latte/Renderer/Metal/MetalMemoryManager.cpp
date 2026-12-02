@@ -76,6 +76,9 @@ MetalSynchronizedHeapAllocator::AllocatorReservation* MetalMemoryManager::GetCac
         return snapshot.allocation;
     }
 
+    auto& telemetry = PerfTelemetry::Get();
+    PerfTelemetry::ScopedTimer uploadTimer(telemetry.snapshotUploadNs);
+    telemetry.snapshotUploads.fetch_add(1, std::memory_order_relaxed);
     if (snapshot.allocation)
         m_snapshotAllocator.FreeReservation(snapshot.allocation);
     const uint32 allocSize = std::max({size, paddedSize, 1u});
@@ -103,12 +106,16 @@ MetalSynchronizedHeapAllocator::AllocatorReservation* MetalMemoryManager::GetCac
     auto& snapshot = m_argumentSnapshots[stage];
     // Same encoder and same bindings produce an identical buffer, so reuse it. Callers still
     // have to declare residency (useResource) themselves; only the encoding is cached.
+    auto& telemetry = PerfTelemetry::Get();
     if (snapshot.encoder == encoder && snapshot.bindings == bindings)
     {
         m_mtlr->GetPerformanceMonitor().m_argumentBufferReuses++;
+        telemetry.argumentReuses.fetch_add(1, std::memory_order_relaxed);
         return snapshot.allocation;
     }
 
+    PerfTelemetry::ScopedTimer encodeTimer(telemetry.argumentEncodeNs);
+    telemetry.argumentEncodes.fetch_add(1, std::memory_order_relaxed);
     if (snapshot.allocation)
         m_snapshotAllocator.FreeReservation(snapshot.allocation);
     if (snapshot.encoder != encoder)

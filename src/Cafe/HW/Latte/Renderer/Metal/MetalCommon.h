@@ -62,7 +62,7 @@ namespace MetalArgumentBuffer
 {
 	constexpr uint32 BindingIndex = 0;
 	constexpr uint32 Dummy = 0;
-	constexpr uint32 SupportBuffer = 1;
+	constexpr uint32 SupportBuffer = 1; // no longer used: the support buffer is bound directly (BindStageResources), the id stays reserved
 	constexpr uint32 UniformBufferBase = 2;
 	constexpr uint32 StreamoutBuffer = UniformBufferBase + LATTE_NUM_MAX_UNIFORM_BUFFERS;
 	constexpr uint32 TextureBase = StreamoutBuffer + 1;

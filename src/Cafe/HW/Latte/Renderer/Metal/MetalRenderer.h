@@ -7,6 +7,7 @@
 #include "Cafe/HW/Latte/Renderer/Metal/MetalOutputShaderCache.h"
 #include "Cafe/HW/Latte/Renderer/Metal/MetalAttachmentsInfo.h"
 #include "Common/DeviceCapabilities.h"
+#include "Cafe/HW/Latte/Core/PerfTelemetry.h"
 #include <unordered_set>
 #include <vector>
 
@@ -494,6 +495,9 @@ public:
         const uint64 key = (uint64)(uintptr_t)resource ^ ((uint64)usage << 48) ^ ((uint64)stages << 56);
         if (!m_residencyDeclared.insert(key).second)
             return;
+        auto& telemetry = PerfTelemetry::Get();
+        PerfTelemetry::ScopedTimer timer(telemetry.residencyNs);
+        telemetry.residencyDeclarations.fetch_add(1, std::memory_order_relaxed);
         resource->retain();
         m_residencyRetained.push_back(resource);
         encoder->useResource(resource, usage, stages);

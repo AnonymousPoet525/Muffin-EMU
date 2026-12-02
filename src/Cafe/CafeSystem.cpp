@@ -620,6 +620,8 @@ namespace CafeSystem
 		iosu::ccr_nfc::GetModule(),
 		iosu::boss::GetModule()
 	};
+	// for the title-stop log, same order as s_iosuModules
+	static const char* const s_iosuModuleNames[] = {"kernel", "acp", "fpd (friends)", "pdm", "ccr_nfc", "boss"};
 
 	// initialize all subsystems which are persistent and don't depend on a game running
 	void Initialize()
@@ -1271,9 +1273,17 @@ namespace CafeSystem
 		// IOSU: what the title left open or queued. The FSA reset runs on the FSA thread, so it is ordered after any
 		// request that thread was still serving, and it has to precede the unmounts below (open files sit on those mounts)
 		iosu::fsa::ResetClientState();
+		// Each step is named before it runs: stopping Disney Infinity was seen to stall somewhere in here (the log ended
+		// after the FSA line above, with no "clean slate" line), and the last of these lines says where.
+		cemuLog_log(LogType::Force, "Title stop: resetting IOSU ioctl queues");
 		iosuIoctl_reset();
 		for(auto it = s_iosuModules.rbegin(); it != s_iosuModules.rend(); ++it)
+		{
+			const size_t index = (size_t)(s_iosuModules.rend() - it) - 1; // position in s_iosuModules
+			cemuLog_log(LogType::Force, "Title stop: stopping IOSU module {}", index < sizeof(s_iosuModuleNames) / sizeof(s_iosuModuleNames[0]) ? s_iosuModuleNames[index] : "?");
 			(*it)->TitleStop();
+		}
+		cemuLog_log(LogType::Force, "Title stop: resetting accounts and mounts");
 		iosuAct_resetAccountCache();
 		nn::act::ResetForNewTitle();
 		coreinit::FSResetMounts();

@@ -4326,6 +4326,7 @@ bool MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
             UNREACHABLE;
     }
     
+    const uint64_t texturesStartNs = PerfTelemetry::NowNs(); // added to bindTexturesNs after the loop
     for (sint32 relative_textureUnit = 0; relative_textureUnit < LATTE_NUM_MAX_TEX_UNITS; relative_textureUnit++)
     {
         if (shader->resourceMapping.textureUnitToBindingPoint[relative_textureUnit] < 0)
@@ -4440,7 +4441,8 @@ bool MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
         else
             SetTexture(renderCommandEncoder, mtlShaderType, mtlTexture, binding);
     }
-    
+    PerfTelemetry::Get().bindTexturesNs.fetch_add(PerfTelemetry::NowNs() - texturesStartNs, std::memory_order_relaxed);
+
     // Support buffer
     auto GET_UNIFORM_DATA_PTR = [&](size_t index) { return supportBufferData + (index / 4); };
     
@@ -4537,13 +4539,10 @@ bool MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
         auto* allocation = m_memoryManager->GetCachedSnapshot(MetalMemoryManager::SupportSnapshotBase + mtlShaderType, supportBufferData, size);
         if (!allocation)
             return false; // out of memory - the caller skips the draw
-        if (argumentEncoder)
-        {
-            argumentBindings[MetalArgumentBuffer::SupportBuffer] = {MetalArgumentBinding::Type::Buffer, allocation->mtlBuffer, allocation->bufferOffset};
-            UseResourceOnce(renderCommandEncoder, allocation->mtlBuffer, MTL::ResourceUsageRead, renderStage);
-        }
-        else
-            SetBuffer(renderCommandEncoder, mtlShaderType, allocation->mtlBuffer, allocation->bufferOffset, shader->resourceMapping.uniformVarsBufferBindingPoint);
+        // Always a direct [[buffer(n)]] binding, also for shaders with an argument buffer (LatteDecompilerEmitMSLHeader emitInputs).
+        // It carries the game's uniform registers, so its snapshot moves whenever the game changes them; bound directly that is
+        // one offset update (SetBuffer) instead of re-encoding every texture and sampler of the stage's argument buffer.
+        SetBuffer(renderCommandEncoder, mtlShaderType, allocation->mtlBuffer, allocation->bufferOffset, shader->resourceMapping.uniformVarsBufferBindingPoint);
     }
     
     // Uniform buffers

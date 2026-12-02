@@ -56,6 +56,22 @@ namespace PerfTelemetry
 		// textures, buffers and argument buffers (MetalRenderer::draw_execute / BindStageResources).
 		std::atomic<uint64_t> drawExecuteNs{0};
 		std::atomic<uint64_t> drawBindNs{0};
+		// Where drawBindNs goes. The texture and sampler loop (its time includes the residency declarations it makes for
+		// textures); argument buffers encoded on a cache miss and reused on a hit; residency declarations actually sent
+		// to Metal (useResource, once per resource per encoder); and snapshot uploads, a changed uniform block copied to a
+		// new allocation (most of these are uniform and vertex buffers copied before BindStageResources, outside drawBindNs).
+		std::atomic<uint64_t> bindTexturesNs{0};
+		std::atomic<uint32_t> argumentEncodes{0};
+		std::atomic<uint32_t> argumentReuses{0};
+		std::atomic<uint64_t> argumentEncodeNs{0};
+		std::atomic<uint32_t> residencyDeclarations{0};
+		std::atomic<uint64_t> residencyNs{0};
+		std::atomic<uint32_t> snapshotUploads{0};
+		std::atomic<uint64_t> snapshotUploadNs{0};
+		// BC textures turned into ASTC (no BC on Apple GPUs): encoded now, or read back from the converted-texture
+		// disk cache (LatteTextureDiskCacheASTC) instead. Counted per image (one mip of one slice).
+		std::atomic<uint32_t> astcConversions{0};
+		std::atomic<uint32_t> astcCacheHits{0};
 		// draw sequences started (shader selection, render targets, texture views, viewport: MetalRenderer::draw_beginSequence) and their cost
 		std::atomic<uint32_t> drawSequences{0};
 		std::atomic<uint64_t> drawSequenceNs{0};

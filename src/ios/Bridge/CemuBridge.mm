@@ -1534,6 +1534,9 @@ namespace {
         uint64_t textureDecodeNs = 0;
         uint64_t drawExecuteNs = 0, drawBindNs = 0, drawSequenceNs = 0;
         uint32_t drawSequences = 0;
+        uint64_t bindTexturesNs = 0, argumentEncodeNs = 0, residencyNs = 0, snapshotUploadNs = 0;
+        uint32_t argumentEncodes = 0, argumentReuses = 0, residencyDeclarations = 0, snapshotUploads = 0;
+        uint32_t astcConversions = 0, astcCacheHits = 0;
         uint32_t jitBlocks = 0, jitInvalidations = 0, jitArenaReleases = 0, jitArenaAllocFails = 0;
         uint64_t jitCompileNs = 0;
         uint64_t frameIntervalSumUs = 0;
@@ -1570,6 +1573,16 @@ namespace {
         s.drawBindNs = c.drawBindNs.load(std::memory_order_relaxed);
         s.drawSequences = c.drawSequences.load(std::memory_order_relaxed);
         s.drawSequenceNs = c.drawSequenceNs.load(std::memory_order_relaxed);
+        s.bindTexturesNs = c.bindTexturesNs.load(std::memory_order_relaxed);
+        s.argumentEncodes = c.argumentEncodes.load(std::memory_order_relaxed);
+        s.argumentReuses = c.argumentReuses.load(std::memory_order_relaxed);
+        s.argumentEncodeNs = c.argumentEncodeNs.load(std::memory_order_relaxed);
+        s.residencyDeclarations = c.residencyDeclarations.load(std::memory_order_relaxed);
+        s.residencyNs = c.residencyNs.load(std::memory_order_relaxed);
+        s.snapshotUploads = c.snapshotUploads.load(std::memory_order_relaxed);
+        s.snapshotUploadNs = c.snapshotUploadNs.load(std::memory_order_relaxed);
+        s.astcConversions = c.astcConversions.load(std::memory_order_relaxed);
+        s.astcCacheHits = c.astcCacheHits.load(std::memory_order_relaxed);
         s.jitBlocks = c.jitBlocks.load(std::memory_order_relaxed);
         s.jitCompileNs = c.jitCompileNs.load(std::memory_order_relaxed);
         s.jitInvalidations = c.jitInvalidations.load(std::memory_order_relaxed);
@@ -1698,6 +1711,28 @@ namespace {
             (uint64_t)(PPCRecompiler_getJitArenaUsed() / (1024 * 1024)), (uint64_t)(PPCRecompiler_getJitArenaSize() / (1024 * 1024)),
             ios_thermal_name(thermal), PerfTelemetry::BottleneckName(verdict), frameAvgMs, frameWorstMs, frameSpikes, sessionFps);
 
+        // Where the binding time per draw goes (PerfTelemetry: bindTexturesNs and the counters after it). The parts overlap:
+        // the texture loop's time includes the residency declarations it makes for textures, and snapshot uploads also come
+        // from uniform and vertex buffers copied before the binding step, so they are not part of it.
+        if (drawsInWindow > 0)
+        {
+            const double perDraw = 1000.0 * (double)drawsInWindow;
+            const uint32_t encodes = b.argumentEncodes - a.argumentEncodes;
+            const uint32_t reuses = b.argumentReuses - a.argumentReuses;
+            const uint32_t declarations = b.residencyDeclarations - a.residencyDeclarations;
+            const uint32_t uploads = b.snapshotUploads - a.snapshotUploads;
+            cemuLog_log(LogType::Force,
+                "perf bind {:.0f}s: {:.1f} us binding per draw | textures and samplers {:.1f} us | argument buffers {:.1f} us ({:.2f} encoded per draw, {:.0f}% of lookups reused) | "
+                "residency {:.1f} us ({:.2f} declarations per draw) | snapshot uploads {:.1f} us ({:.2f} per draw) | "
+                "BC to ASTC: {} converted, {} read from the converted-texture cache",
+                dt, drawBindUs, (double)(b.bindTexturesNs - a.bindTexturesNs) / perDraw,
+                (double)(b.argumentEncodeNs - a.argumentEncodeNs) / perDraw, (double)encodes / drawsInWindow,
+                (encodes + reuses) ? 100.0 * reuses / (encodes + reuses) : 0.0,
+                (double)(b.residencyNs - a.residencyNs) / perDraw, (double)declarations / drawsInWindow,
+                (double)(b.snapshotUploadNs - a.snapshotUploadNs) / perDraw, (double)uploads / drawsInWindow,
+                b.astcConversions - a.astcConversions, b.astcCacheHits - a.astcCacheHits);
+        }
+
         char line[320];
         snprintf(line, sizeof(line), "host %.1f game %.1f fps (session avg %.1f) | frame %.1f ms avg, worst %.0f ms, %u hitches | ppc %.0f%% gpu thread %.0f%% metal %.1f ms | shaders %u pipelines %u textures %u (%.0f ms) | %s",
             hostFps, guestFps, sessionFps, frameAvgMs, frameWorstMs, frameSpikes, ppcRun * 100.0, gpuThreadBusy * 100.0, mtlMsPerFrame,
@@ -1734,6 +1769,12 @@ namespace {
                     continue;
                 }
                 const PerfSnapshot now = ios_perf_take();
+                if (now.frames < baseline.frames)
+                {
+                    // The GPU state was reset (the title is stopping): a window across it would report billions of frames.
+                    baseline = now;
+                    continue;
+                }
                 if (std::chrono::duration<double>(now.at - baseline.at).count() < kWindowSeconds)
                     continue;
                 ios_perf_log_window(baseline, now, !headerLogged);

@@ -429,9 +429,8 @@ namespace LatteDecompiler
 		auto src = decompilerContext->shaderSource;
 		src->add("struct StageResources {" _CRLF);
 		src->addFmt("uint dummy [[id({})]];" _CRLF, MetalArgumentBuffer::Dummy);
-
-		if (decompilerContext->output->resourceMappingMTL.uniformVarsBufferBindingPoint >= 0)
-			src->addFmt("constant SupportBuffer* supportBuffer [[id({})]];" _CRLF, MetalArgumentBuffer::SupportBuffer);
+		// The support buffer is not in here: it is an entry-point parameter bound directly (see emitInputs). It holds the game's
+		// uniform registers, which change between draws, and inside the argument buffer every change re-encoded the whole buffer.
 
 		if (decompilerContext->shader->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_FULL_CBANK)
 		{
@@ -502,8 +501,6 @@ namespace LatteDecompiler
 		}
 		src->add("};" _CRLF _CRLF);
 
-		if (decompilerContext->output->resourceMappingMTL.uniformVarsBufferBindingPoint >= 0)
-			src->add("#define supportBuffer (*stageResources.supportBuffer)" _CRLF);
 		if (decompilerContext->shader->uniformMode == LATTE_DECOMPILER_UNIFORM_MODE_FULL_CBANK)
 		{
 			for (uint32 i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
@@ -690,7 +687,9 @@ namespace LatteDecompiler
 		const bool usesArgumentBuffer = decompilerContext->output->resourceMappingMTL.argumentBufferBindingPoint >= 0;
 		if (usesArgumentBuffer)
 			src->addFmt(", constant StageResources& stageResources [[buffer({})]]", decompilerContext->output->resourceMappingMTL.argumentBufferBindingPoint);
-		else if (decompilerContext->output->resourceMappingMTL.uniformVarsBufferBindingPoint >= 0)
+		// Bound directly in both layouts (MetalRenderer::BindStageResources). With an argument buffer its binding point is the
+		// first direct index (MetalArgumentBuffer::FirstDirectBufferBinding), below every vertex buffer index.
+		if (decompilerContext->output->resourceMappingMTL.uniformVarsBufferBindingPoint >= 0)
 		    src->addFmt(", constant SupportBuffer& supportBuffer [[buffer({})]]", decompilerContext->output->resourceMappingMTL.uniformVarsBufferBindingPoint);
 
         // streamout buffer (transform feedback)
