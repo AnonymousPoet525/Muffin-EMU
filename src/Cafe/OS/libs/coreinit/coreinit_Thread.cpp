@@ -1518,6 +1518,13 @@ namespace coreinit
 	{
 		SetThreadName(fmt::format("OSSched[core={}]", (uintptr_t)_assignedCoreIndex).c_str());
 		t_assignedCoreIndex = (sint32)(uintptr_t)_assignedCoreIndex;
+#if BOOST_OS_IOS || BOOST_OS_MACOS
+		// The emulated CPU runs every guest thread, so it gets the class Apple schedules first onto the
+		// performance cores. It inherited whatever class the launching thread had, below the GPU thread
+		// (user-interactive) and level with the recompiler workers, so on a phone with two performance
+		// cores the game's own code shared them with background translation and texture encoding.
+		SetHighSpeedCores();
+#endif
 
 		enableFlushDenormalsToZero();
 

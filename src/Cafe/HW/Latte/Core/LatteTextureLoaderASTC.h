@@ -73,11 +73,15 @@ static ASTCEncoderContext* astcGetContext(astcenc_profile profile)
     if (enc.ctx)
         return &enc;
 
+    // FASTEST, not FAST. Every image encoded here was a BC texture a moment ago: a BC block holds two
+    // endpoint colours and a 2-bit index per texel, so the extra partitionings and refinement passes FAST
+    // searches have almost nothing to find, while costing about twice the time. That time is spent on the
+    // Latte thread, and Disney Infinity on an A13 spent up to 4 s of every 5 s encoding while it streamed.
     astcenc_config config;
     astcenc_error status = astcenc_config_init(
         profile,
         4, 4, 1,
-        ASTCENC_PRE_FAST,
+        ASTCENC_PRE_FASTEST,
         0,
         &config);
     if (status != ASTCENC_SUCCESS)

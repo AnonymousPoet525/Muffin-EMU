@@ -15,6 +15,9 @@
 #include "util/helpers/fspinlock.h"
 #include "util/helpers/helpers.h"
 #include "PPCRecompiler.h"
+#if BOOST_OS_IOS || BOOST_OS_MACOS
+#include <pthread.h>
+#endif
 
 #ifndef PPCREC_FORCE_SYNCHRONOUS_COMPILATION
 #if defined(__aarch64__)
@@ -94,6 +97,12 @@ private:
     void WorkerLoop(uint32 workerIndex)
     {
         SetThreadName(fmt::format("PPCRecompiler-Thread{}", workerIndex).c_str());
+#if BOOST_OS_IOS || BOOST_OS_MACOS
+        // One class below the emulated CPU (user-interactive, see OSSchedulerCoreEmulationThread): the game
+        // keeps running in the interpreter while a block is translated, so translation must not take a
+        // performance core from it, but it is still wanted soon, so not background either.
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
 
         while (true)
         {
