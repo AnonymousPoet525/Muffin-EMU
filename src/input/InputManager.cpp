@@ -1009,6 +1009,12 @@ std::optional<glm::ivec2> InputManager::get_right_down_mouse_info(bool* is_pad)
 void InputManager::update_thread()
 {
     SetThreadName("Input_update");
+#if BOOST_OS_IOS || BOOST_OS_MACOS
+    // A millisecond of sleep, then a few microseconds of copying controller state for the game to read. At the default
+    // class the wake-up can wait behind the emulated CPU and GPU threads (both user-interactive) on a phone with two
+    // performance cores, which is input delay; at their class it does not.
+    SetHighSpeedCores();
+#endif
     while (!m_update_thread_shutdown.load(std::memory_order::relaxed))
     {
         std::shared_lock lock(m_mutex);

@@ -1525,7 +1525,7 @@ namespace {
     struct PerfSnapshot
     {
         std::chrono::steady_clock::time_point at;
-        uint32_t frames = 0, flips = 0;
+        uint32_t frames = 0, flips = 0, draws = 0;
         uint64_t ppcIdleNs = 0, gpuIdleNs = 0, gpuSyncNs = 0, drawableWaitNs = 0, mtlGpuNs = 0;
         uint32_t mtlCommandBuffers = 0, tvPresents = 0, padPresents = 0;
         uint32_t shaderCompiles = 0, pipelineCompiles = 0, pipelineSyncCompiles = 0;
@@ -1544,7 +1544,8 @@ namespace {
         PerfSnapshot s;
         s.at = std::chrono::steady_clock::now();
         s.frames = LatteGPUState.frameCounter;
-        s.flips = c.vsyncs.load(std::memory_order_relaxed); // LatteGPUState.flipCounter only moves for one title
+        s.draws = LatteGPUState.drawCallCounter; // read from another thread: an estimate, good to a few draws
+        s.flips =c.vsyncs.load(std::memory_order_relaxed); // LatteGPUState.flipCounter only moves for one title
         s.frameIntervalSumUs = c.frameIntervalSumUs.load(std::memory_order_relaxed);
         s.frameIntervals = c.frameIntervals.load(std::memory_order_relaxed);
         s.frameSpikes = c.frameSpikes.load(std::memory_order_relaxed);
@@ -1614,6 +1615,8 @@ namespace {
         const uint32_t shaders = b.shaderCompiles - a.shaderCompiles;
         const uint32_t pipelines = b.pipelineCompiles - a.pipelineCompiles;
         const uint32_t pipelinesOnGpuThread = b.pipelineSyncCompiles - a.pipelineSyncCompiles;
+        // draw calls the GPU thread translated per game frame: what "gpu thread busy" is mostly spent on
+        const double drawsPerFrame = frames > 0.0 ? (double)(uint32_t)(b.draws - a.draws) / frames : 0.0;
         const double shaderMs = (double)(b.shaderCompileNs - a.shaderCompileNs) / 1e6;
         const double pipelineMs = (double)(b.pipelineCompileNs - a.pipelineCompileNs) / 1e6;
         const uint32_t textureDecodes = b.textureDecodes - a.textureDecodes;
@@ -1670,13 +1673,13 @@ namespace {
         }
         cemuLog_log(LogType::Force,
             "perf {:.0f}s: fps host {:.1f} game {:.1f} vsync {:.1f} (speed {:.0f}%) | ppc thread run {:.0f}% wait {:.0f}% | "
-            "gpu thread busy {:.0f}% idle {:.0f}% sync {:.0f}% (drawable {:.0f} ms) | metal gpu {:.1f} ms/frame ({:.0f}% busy, {:.1f} cb/frame) | "
+            "gpu thread busy {:.0f}% idle {:.0f}% sync {:.0f}% (drawable {:.0f} ms) | metal gpu {:.1f} ms/frame ({:.0f}% busy, {:.1f} cb/frame, {:.0f} draws/frame) | "
             "compiled shaders {} ({:.0f} ms) pipelines {} ({:.0f} ms, {} on the gpu thread) | texture decodes {} ({:.0f} ms) | "
             "jit blocks {} ({:.0f} ms) invalidated {} arena released {} alloc-failed {} used {}/{} MB | thermal {} | limit: {} | "
             "frame time avg {:.1f} ms worst {:.0f} ms, {} over 50 ms | session avg {:.1f} fps",
             dt, hostFps, guestFps, vsyncRate, speedPct, ppcRun * 100.0, ppcWait * 100.0,
             gpuThreadBusy * 100.0, gpuIdle * 100.0, gpuSync * 100.0, (double)(b.drawableWaitNs - a.drawableWaitNs) / 1e6,
-            mtlMsPerFrame, mtlBusy * 100.0, cbPerFrame,
+            mtlMsPerFrame, mtlBusy * 100.0, cbPerFrame, drawsPerFrame,
             shaders, shaderMs, pipelines, pipelineMs, pipelinesOnGpuThread, textureDecodes, textureDecodeMs,
             jitBlocks, jitMs, b.jitInvalidations - a.jitInvalidations, b.jitArenaReleases - a.jitArenaReleases, b.jitArenaAllocFails - a.jitArenaAllocFails,
             (uint64_t)(PPCRecompiler_getJitArenaUsed() / (1024 * 1024)), (uint64_t)(PPCRecompiler_getJitArenaSize() / (1024 * 1024)),
@@ -2070,7 +2073,18 @@ namespace {
     std::atomic<bool> g_menuCapture{false};
     // Bits held when capture ended (or while it is on), still ignored by the game until let go. Under g_inputMutex.
     uint32_t g_physicalSuppress = 0;
-    // Main thread only, in ios_update_physical: what was held at the last update, to find the new presses.
+    // The bound controller's handler queue. GameController delivers element changes on the main queue unless told
+    // otherwise, so every press waited behind whatever the main thread was doing (SwiftUI layout, the overlays, the
+    // menus) before the game could see it. A serial queue of its own, at the class of the emulated CPU and the GPU
+    // thread, hands the change over as it arrives. ios_update_physical and the menu bookkeeping below run only here.
+    dispatch_queue_t ios_controller_queue()
+    {
+        static dispatch_queue_t queue = dispatch_queue_create("muffin.controller.input",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+        return queue;
+    }
+
+    // Controller queue only, in ios_update_physical: what was held at the last update, to find the new presses.
     constexpr uint32_t kMenuUp = 1u << 0, kMenuDown = 1u << 1, kMenuConfirm = 1u << 2, kMenuBack = 1u << 3;
     constexpr float kMenuStickThreshold = 0.6f;
     uint32_t g_menuHeld = 0;
@@ -2262,11 +2276,14 @@ namespace {
             // itself and the app never hears it.
             if (pad.buttonHome)
                 pad.buttonHome.preferredSystemGestureState = GCSystemGestureStateDisabled;
+            // Before the handler is set, so no change is delivered on the main queue in between. Also carries the
+            // controller's motion handler (IOSMotion.mm), whose samples are locked the same way as the device's own.
+            controller.handlerQueue = ios_controller_queue();
             pad.valueChangedHandler = ^(GCExtendedGamepad* gamepad, GCControllerElement* element) {
                 (void)element;
                 ios_update_physical(gamepad);
             };
-            ios_update_physical(pad);
+            dispatch_async(ios_controller_queue(), ^{ ios_update_physical(pad); });
             cemuLog_log(LogType::Force, "iOS input: physical controller bound to the GamePad: {}",
                 controller.vendorName ? controller.vendorName.UTF8String : "MFi controller");
             return;
@@ -2304,7 +2321,8 @@ namespace {
                                 if (note.object == g_boundController)
                                 {
                                     g_boundController = nil;
-                                    ios_clear_physical();
+                                    // on the controller queue, behind any update the old controller still had queued
+                                    dispatch_async(ios_controller_queue(), ^{ ios_clear_physical(); });
                                     ios_bind_first_controller();
                                 }
                             }];
@@ -3473,6 +3491,11 @@ void cemu_bridge_register_render_surface(void* uiView, int width, int height, do
     // After SetMainView, which resets contentsScale to the screen's native scale: the
     // user's render-scale setting arrives here as dpiScale and has to win.
     ((CAMetalLayer*)view.layer).contentsScale = dpiScale;
+    // Settings > Display > "Lower display latency" (LowLatencyDisplay in DisplaySettingsSection.swift): two drawables
+    // instead of three, so a frame waits at most one refresh in the queue behind the input that made it.
+    const bool lowLatency = [[NSUserDefaults standardUserDefaults] boolForKey:@"muffin.display.lowLatency"];
+    ((CAMetalLayer*)view.layer).maximumDrawableCount = lowLatency ? 2 : 3;
+    cemuLog_log(LogType::Force, "iOS display: TV drawable queue {} ({})", lowLatency ? 2 : 3, lowLatency ? "lower display latency on" : "default");
     CemuUIKit_UpdateMainWindowSize(width, height, dpiScale);
     setStatus("Render surface registered.");
 }
@@ -4613,9 +4636,10 @@ void cemu_bridge_set_menu_capture(bool capture) {
     g_menuCapture.store(capture);
     // Applies at once rather than at the controller's next change: the game has to stop seeing what is held now, and on
     // the way out it has to start ignoring it until it is let go.
+    // g_boundController belongs to the main thread; the update itself runs on the controller queue with the rest.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (GCExtendedGamepad* pad = g_boundController.extendedGamepad)
-            ios_update_physical(pad);
+            dispatch_async(ios_controller_queue(), ^{ ios_update_physical(pad); });
     });
 }
 

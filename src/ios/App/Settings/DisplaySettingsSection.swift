@@ -39,6 +39,9 @@ struct DisplaySettingsSection: View {
     private var brightnessBoost = BrightnessBoost.defaultValue
     @AppStorage(ScreenBrightness.maxWhilePlayingKey)
     private var maxBrightnessWhilePlaying = ScreenBrightness.defaultMaxWhilePlaying
+    // Read by cemu_bridge_register_render_surface when a game starts (CemuBridge.mm).
+    @AppStorage(LowLatencyDisplay.key)
+    private var lowLatencyDisplay = LowLatencyDisplay.defaultValue
 
     @AppStorage(ExternalDisplaySystemSettings.enabledKey)
     private var externalDisplaySystemEnabled = ExternalDisplaySystemSettings.defaultEnabled
@@ -161,6 +164,17 @@ struct DisplaySettingsSection: View {
             }
             .tint(MuffinTheme.accentText)
 
+            Toggle(isOn: $lowLatencyDisplay) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Lower display latency")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    Text("Queues two frames for the screen instead of three, so what you press shows up about one frame sooner. A game that already struggles to keep its frame rate can lose a little more. Applies the next time you start a game.")
+                        .font(.system(size: 12))
+                        .foregroundColor(MuffinTheme.secondaryText)
+                }
+            }
+            .tint(MuffinTheme.accentText)
+
             Toggle(isOn: $externalDisplaySystemEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Use an external display")
@@ -254,4 +268,14 @@ struct DisplaySettingsSection: View {
             return "The external display shows the \(tvScreen). This device shows only the on-screen controls on black."
         }
     }
+}
+
+/// Settings > Display > "Lower display latency": the TV layer's drawable queue depth (2 instead of
+/// CAMetalLayer's default 3). With three, a game held at its frame rate keeps the queue full and
+/// every frame waits up to two refreshes behind the input that made it; with two, one. Off by
+/// default because a game whose GPU work runs over its frame budget loses the spare drawable that
+/// absorbed it. Read by cemu_bridge_register_render_surface (CemuBridge.mm) under the same key.
+enum LowLatencyDisplay {
+    static let key = "muffin.display.lowLatency"
+    static let defaultValue = false
 }
