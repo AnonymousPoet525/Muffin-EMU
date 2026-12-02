@@ -5,6 +5,7 @@
 #include <atomic>
 #include <vector>
 #include <algorithm>
+#include <memory>
 #include "PPCInterpreterHelper.h"
 #include "Cafe/HW/Espresso/Debugger/Debugger.h"
 #include "Cafe/HW/Espresso/Debugger/GDBStub.h"
@@ -575,12 +576,14 @@ void PPCInterpreter_invalidateBlockCacheRange(uint32 addr, uint32 size)
     }
 }
 
-static thread_local PPCBlockCache* t_ppcBlockCache = nullptr;
+// Owned by the thread: the emulated-CPU threads are recreated for every title, and the cache (several MB, now also used in
+// recompiler mode) used to stay allocated after each one ended.
+static thread_local std::unique_ptr<PPCBlockCache> t_ppcBlockCache;
 
 TLS_WORKAROUND_NOINLINE static PPCBlockCache& PPCBlockCache_getForCurrentThread()
 {
     if (!t_ppcBlockCache)
-        t_ppcBlockCache = new PPCBlockCache();
+        t_ppcBlockCache = std::make_unique<PPCBlockCache>();
     return *t_ppcBlockCache;
 }
 
@@ -1516,7 +1519,8 @@ public:
             hCPU->instructionPointer += 4;
     }
 
-    static inline void blockTermBCLRX(PPCInterpreter_t* hCPU, uint32 opcode)
+    // returns true when the branch was taken
+    static inline bool blockTermBCLRX(PPCInterpreter_t* hCPU, uint32 opcode)
     {
         uint32 BO, BI, BD;
         PPC_OPC_TEMPL_XL(opcode, BO, BI, BD);
@@ -1532,9 +1536,10 @@ public:
             if (opcode & PPC_OPC_LK)
                 hCPU->spr.LR = (uint32)hCPU->instructionPointer + 4;
             hCPU->instructionPointer = target;
+            return true;
         }
-        else
-            hCPU->instructionPointer += 4;
+        hCPU->instructionPointer += 4;
+        return false;
     }
 
     static inline void blockTermBCCTR(PPCInterpreter_t* hCPU, uint32 opcode)
@@ -1617,7 +1622,7 @@ public:
     // check and the interpreter step) for every guest instruction, which is what made entering a new area CPU-bound
     // while thousands of blocks waited in the compile queue. Here a decoded block runs straight through.
     // The same handlers run in the same order. Branches the one-instruction interpreter hands to the recompiler still
-    // do: a call (bl, PPCInterpreter_BX with LK) and a taken bctr (PPCInterpreter_BCCTR) call PPCRecompiler_attemptEnter
+    // do: a call (bl, PPCInterpreter_BX with LK), a taken blr (PPCInterpreter_BCLRX) and a taken bctr (PPCInterpreter_BCCTR) call PPCRecompiler_attemptEnter
     // on their target, which queues it for compilation or runs its compiled code, exactly as before. Compiled code that
     // starts in the middle of a block is entered at the next block boundary instead, at most one block later.
     static void executeBlockCachedJIT(PPCInterpreter_t* hCPU)
@@ -1662,7 +1667,8 @@ public:
             blockTermBCX(hCPU, e->opcode);
             break;
         case PPCBlockTerm::BCLRX:
-            blockTermBCLRX(hCPU, e->opcode);
+            if (blockTermBCLRX(hCPU, e->opcode))
+                PPCRecompiler_attemptEnter(hCPU, (uint32)hCPU->instructionPointer); // taken blr: as PPCInterpreter_BCLRX
             break;
         case PPCBlockTerm::BCCTR:
         {

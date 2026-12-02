@@ -1228,14 +1228,23 @@ void PPCRecompiler_invalidateRangeInternal(uint32 startAddr, uint32 endAddr)
 }
 }
 
+void PPCInterpreter_invalidateBlockCacheRange(uint32 addr, uint32 size); // PPCInterpreterImpl.cpp
+
+// Code that is no longer valid for the recompiler is not valid for the interpreter block cache either, which now also runs
+// in recompiler mode (PPCInterpreterSlim_executeBlockForJIT). The range check only clears the cache when a code page it
+// decoded from is touched.
 void PPCRecompiler_invalidateRange(uint32 startAddr, uint32 endAddr)
 {
 	PPCRecompiler_invalidateRangeInternal(startAddr, endAddr);
+	if (endAddr > startAddr)
+		PPCInterpreter_invalidateBlockCacheRange(startAddr, endAddr - startAddr);
 }
 
 void PPCRecompiler_invalidateRangeFromICBI(uint32 startAddr, uint32 endAddr)
 {
 	PPCRecompiler_invalidateRangeInternal(startAddr, endAddr);
+	if (endAddr > startAddr)
+		PPCInterpreter_invalidateBlockCacheRange(startAddr, endAddr - startAddr);
 }
 
 #if defined(ARCH_X86_64)

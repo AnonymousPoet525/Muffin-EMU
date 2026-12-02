@@ -437,7 +437,7 @@ namespace LatteDecompiler
 		{
 			for (uint32 i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
 			{
-				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess()) &&
+				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess() &&
 					!MetalArgumentBuffer::IsDirectUniformBufferBinding(decompilerContext->output->resourceMappingMTL.uniformBuffersBindingPoint[i])) // direct ones are entry-point parameters
 					src->addFmt("constant UBuff{}* ubuff{} [[id({})]];" _CRLF, i, i, MetalArgumentBuffer::UniformBufferBase + i);
 			}
@@ -508,7 +508,7 @@ namespace LatteDecompiler
 		{
 			for (uint32 i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
 			{
-				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess()) &&
+				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess() &&
 					!MetalArgumentBuffer::IsDirectUniformBufferBinding(decompilerContext->output->resourceMappingMTL.uniformBuffersBindingPoint[i]))
 					src->addFmt("#define ubuff{} (*stageResources.ubuff{})" _CRLF, i, i);
 			}

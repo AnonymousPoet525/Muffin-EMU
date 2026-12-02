@@ -37,6 +37,7 @@
 #include "Cafe/OS/libs/coreinit/coreinit_Thread.h"
 #include "Cafe/OS/libs/gx2/GX2_Command.h"
 #include "Cemu/Logging/CemuLogging.h"
+void PPCInterpreter_invalidateBlockCache(); // PPCInterpreterImpl.cpp: drops every decoded interpreter block
 
 #include <algorithm>
 #include <atomic>
@@ -1020,6 +1021,8 @@ namespace
 		// for the pre-load state. Safe under both the interpreter and the recompiler:
 		// PPCRecompiler_invalidateRange() is a no-op when the recompiler isn't active.
 		PPCRecompiler_invalidateRange(PPC_REC_CODE_AREA_START, PPC_REC_CODE_AREA_END);
+		// and every block the interpreter decoded (it also runs in recompiler mode now), whatever pages it thinks hold code
+		PPCInterpreter_invalidateBlockCache();
 		cemuLog_log(LogType::Force, "IOSSaveState: restored {} in {} ms", Megabytes(totalBytes), ElapsedMs(restoreStart));
 		return true;
 	}

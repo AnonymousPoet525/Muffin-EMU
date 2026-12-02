@@ -48,6 +48,9 @@ namespace
 			file = [[AVAudioFile alloc] initForWriting:url settings:settings
 			                              commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&error];
 		}
+#if !__has_feature(objc_arc)
+		[settings release]; // from mutableCopy; the file keeps what it needs
+#endif
 		return file;
 	}
 
@@ -114,6 +117,12 @@ namespace
 				if (@available(iOS 18.0, *))
 					[file close];
 			}
+			// This file is built without ARC: assigning nil released nothing, so the writer was never deallocated and,
+			// before iOS 18, the M4A never finished at all. Release them explicitly.
+#if !__has_feature(objc_arc)
+			[pcm release];
+			[file release];
+#endif
 			pcm = nil;
 			file = nil;
 		}
@@ -131,6 +140,9 @@ namespace
 			else if (seconds > 0.0)
 				cemuLog_log(LogType::Force, "Audio recording finished: {:.1f} s recorded, but the file cannot be opened ({})", seconds,
 					error ? error.localizedDescription.UTF8String : "unknown error");
+#if !__has_feature(objc_arc)
+			[check release]; // closes the read handle
+#endif
 		}
 	}
 }
