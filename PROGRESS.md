@@ -99,8 +99,9 @@ was O(candidates x textures); now one pre-split pass), then integrator-reviewed.
 
 ## Current step
 
-All six batches committed locally (not pushed, not built). Waiting for the user to allow push + artifacts-only
-build, then a device run. Next device run, DI castle 15 min and SF combat/many enemies/character swap:
+Pushed and built: run 46992726079 on the second account (koaberalpbusiness-pixel/Muffin-EMU; the first
+account stopped getting the xcode-27 runner). Compiled cleanly, core built fresh. Artifacts in output/run-46992726079.
+Waiting for the device run. Next device run, DI castle 15 min and SF combat/many enemies/character swap:
 - "perf bind": binding us/draw after 26b7d28; if still >10 us with argument buffers encoded >0.5/draw,
   direct texture/sampler binding is next (needs the duplicate [[sampler]] fix first).
 - "perf gpu": passes/frame in GPU-bound stretches (decides clear folding / upload renaming); fast-path %.
