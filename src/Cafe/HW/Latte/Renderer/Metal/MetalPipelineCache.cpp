@@ -915,6 +915,18 @@ void MetalPipelineCache::OpenBinaryArchives(uint64 cacheTitleId)
 		if (idx < used.size())
 			used[idx] = true;
 	}
+#if BOOST_OS_IOS
+	// On iOS the system's own compiled-pipeline cache already serves pipeline loads, so the archives are neither used for lookups
+	// nor written: a lookup was a near-certain miss and the writer thread spent seconds per session serializing. The scan and
+	// pruning above still run so that existing files keep being aged out. m_binaryArchives stays null, which also skips the
+	// FailOnBinaryArchiveMiss lookup in MetalPipelineCompiler.
+	for (NS::Object* o : loaded)
+		o->release();
+	m_archiveFilesLoaded = 0;
+	m_archiveBaseBytes = 0;
+	cemuLog_log(LogType::Force, "Metal binary archive: disabled on iOS (OS cache serves loads); {} file(s), {} MB for this title not used; removed {} file(s), {} MB (another OS build or GPU, not used for {} days, or over the size caps)",
+		loaded.size(), bytes / (1024 * 1024), prunedFiles, prunedBytes / (1024 * 1024), ARCHIVE_MAX_AGE_DAYS);
+#else
 	if (!loaded.empty())
 	{
 		m_binaryArchives = NS::Array::alloc()->init(loaded.data(), loaded.size());
@@ -925,7 +937,11 @@ void MetalPipelineCache::OpenBinaryArchives(uint64 cacheTitleId)
 	m_archiveBaseBytes = bytes;
 	cemuLog_log(LogType::Force, "Metal binary archive: opened {} file(s), {} MB for this title; removed {} file(s), {} MB (another OS build or GPU, not used for {} days, or over the size caps)",
 		loaded.size(), bytes / (1024 * 1024), prunedFiles, prunedBytes / (1024 * 1024), ARCHIVE_MAX_AGE_DAYS);
+#endif
 
+#if BOOST_OS_IOS
+	m_archiveWriteEnabled = false; // no writer thread on iOS; QueueArchiveAdd returns early and FlushBinaryArchive has nothing to wait for
+#else
 	uint32 nextIndex = 0;
 	while (nextIndex < ARCHIVE_MAX_FILES && used[nextIndex])
 		nextIndex++;
@@ -934,6 +950,7 @@ void MetalPipelineCache::OpenBinaryArchives(uint64 cacheTitleId)
 		m_archiveWritePath = _pathToUtf8(dir / fmt::format("{}{}.bin", keyPrefix, nextIndex));
 	else
 		cemuLog_log(LogType::Force, "Metal binary archive: not adding more pipelines ({} file(s), {} MB)", loaded.size(), bytes / (1024 * 1024));
+#endif
 }
 
 bool MetalPipelineCache::FlushBinaryArchive(uint32 timeoutMs)
