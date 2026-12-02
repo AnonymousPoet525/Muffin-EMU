@@ -1534,6 +1534,8 @@ namespace {
         uint64_t textureDecodeNs = 0;
         uint64_t drawExecuteNs = 0, drawBindNs = 0, drawSequenceNs = 0;
         uint32_t drawSequences = 0;
+        uint32_t mtlRenderPasses = 0, mtlClearPasses = 0, mtlBlitEncoders = 0, mtlComputeEncoders = 0, mtlManualFetchDraws = 0;
+        uint32_t pipelineFastPathHits = 0, evictPassesCritical = 0, evictPassesRequested = 0, texturesEvictedCritical = 0, rescaleRefusals = 0;
         uint64_t bindTexturesNs = 0, argumentEncodeNs = 0, residencyNs = 0, snapshotUploadNs = 0;
         uint32_t argumentEncodes = 0, argumentReuses = 0, residencyDeclarations = 0, snapshotUploads = 0;
         uint32_t astcConversions = 0, astcCacheHits = 0;
@@ -1573,6 +1575,16 @@ namespace {
         s.drawBindNs = c.drawBindNs.load(std::memory_order_relaxed);
         s.drawSequences = c.drawSequences.load(std::memory_order_relaxed);
         s.drawSequenceNs = c.drawSequenceNs.load(std::memory_order_relaxed);
+        s.mtlRenderPasses = c.mtlRenderPasses.load(std::memory_order_relaxed);
+        s.mtlClearPasses = c.mtlClearPasses.load(std::memory_order_relaxed);
+        s.mtlBlitEncoders = c.mtlBlitEncoders.load(std::memory_order_relaxed);
+        s.mtlComputeEncoders = c.mtlComputeEncoders.load(std::memory_order_relaxed);
+        s.mtlManualFetchDraws = c.mtlManualFetchDraws.load(std::memory_order_relaxed);
+        s.pipelineFastPathHits = c.pipelineFastPathHits.load(std::memory_order_relaxed);
+        s.evictPassesCritical = c.evictPassesCritical.load(std::memory_order_relaxed);
+        s.evictPassesRequested = c.evictPassesRequested.load(std::memory_order_relaxed);
+        s.texturesEvictedCritical = c.texturesEvictedCritical.load(std::memory_order_relaxed);
+        s.rescaleRefusals = c.rescaleRefusals.load(std::memory_order_relaxed);
         s.bindTexturesNs = c.bindTexturesNs.load(std::memory_order_relaxed);
         s.argumentEncodes = c.argumentEncodes.load(std::memory_order_relaxed);
         s.argumentReuses = c.argumentReuses.load(std::memory_order_relaxed);
@@ -1731,6 +1743,23 @@ namespace {
                 (double)(b.residencyNs - a.residencyNs) / perDraw, (double)declarations / drawsInWindow,
                 (double)(b.snapshotUploadNs - a.snapshotUploadNs) / perDraw, (double)uploads / drawsInWindow,
                 b.astcConversions - a.astcConversions, b.astcCacheHits - a.astcCacheHits);
+        }
+
+        // Metal encoders per frame, the draw-side counters, and the texture eviction split (PerfTelemetry: mtlRenderPasses and
+        // the counters after it). Logged even in a window without draws, unlike the binding line above. Render passes include
+        // the passes opened only to clear a surface; the fast-path share is of all draws the GPU thread was handed.
+        {
+            const double perFrame = frames > 0.0 ? 1.0 / frames : 0.0;
+            const uint32_t fastPathHits = b.pipelineFastPathHits - a.pipelineFastPathHits;
+            cemuLog_log(LogType::Force,
+                "perf gpu {:.0f}s: render passes {:.1f}/frame (incl. clears {:.1f}) | blit {:.1f} compute {:.1f} encoders/frame | manual-fetch {:.1f} draws/frame | "
+                "pipeline fast-path {:.0f}% | evict critical {} passes ({} textures) requested {} | rescale refusals {}",
+                dt, (double)(b.mtlRenderPasses - a.mtlRenderPasses) * perFrame, (double)(b.mtlClearPasses - a.mtlClearPasses) * perFrame,
+                (double)(b.mtlBlitEncoders - a.mtlBlitEncoders) * perFrame, (double)(b.mtlComputeEncoders - a.mtlComputeEncoders) * perFrame,
+                (double)(b.mtlManualFetchDraws - a.mtlManualFetchDraws) * perFrame,
+                drawsInWindow ? 100.0 * fastPathHits / drawsInWindow : 0.0,
+                b.evictPassesCritical - a.evictPassesCritical, b.texturesEvictedCritical - a.texturesEvictedCritical,
+                b.evictPassesRequested - a.evictPassesRequested, b.rescaleRefusals - a.rescaleRefusals);
         }
 
         char line[320];

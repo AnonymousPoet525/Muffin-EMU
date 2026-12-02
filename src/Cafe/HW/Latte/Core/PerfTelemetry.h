@@ -75,6 +75,23 @@ namespace PerfTelemetry
 		// draw sequences started (shader selection, render targets, texture views, viewport: MetalRenderer::draw_beginSequence) and their cost
 		std::atomic<uint32_t> drawSequences{0};
 		std::atomic<uint64_t> drawSequenceNs{0};
+		// Metal encoders opened on the GPU thread. Render passes include the passes opened only to clear a
+		// surface (also counted on their own in mtlClearPasses).
+		std::atomic<uint32_t> mtlRenderPasses{0};
+		std::atomic<uint32_t> mtlClearPasses{0};
+		std::atomic<uint32_t> mtlBlitEncoders{0};
+		std::atomic<uint32_t> mtlComputeEncoders{0};
+		// draws that fetch vertices manually in the vertex shader (vertex layout not expressible as a Metal vertex descriptor)
+		std::atomic<uint32_t> mtlManualFetchDraws{0};
+		// draws that reused the previous draw's pipeline without a pipeline cache lookup
+		std::atomic<uint32_t> pipelineFastPathHits{0};
+		// texture cache eviction passes under memory pressure: critical (low available memory) and requested
+		// (OS memory warning), and the textures deleted by critical passes
+		std::atomic<uint32_t> evictPassesCritical{0};
+		std::atomic<uint32_t> evictPassesRequested{0};
+		std::atomic<uint32_t> texturesEvictedCritical{0};
+		// texture copies refused because the two textures' effective (scaled) sizes don't match
+		std::atomic<uint32_t> rescaleRefusals{0};
 
 		// PPC recompiler
 		std::atomic<uint32_t> jitBlocks{0};

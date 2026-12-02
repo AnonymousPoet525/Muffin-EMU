@@ -32,10 +32,12 @@
 #include "WindowSystem.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1221,12 +1223,15 @@ void MetalRenderer::rendertarget_deleteCachedFBO(LatteCachedFBO* cfbo)
     // last FBO the next draw opens a new render pass, which is the safe answer.
     if (cfbo == (LatteCachedFBO*)m_state.m_lastUsedFBO.m_fbo)
         m_state.m_lastUsedFBO.m_fbo = nullptr;
+    m_state.m_lastPipelineObj = nullptr; // the pipeline depends on the attachments (see draw_execute)
 }
 
 void MetalRenderer::rendertarget_bindFramebufferObject(LatteCachedFBO* cfbo)
 {
     m_state.m_activeFBO = {(CachedFBOMtl*)cfbo, MetalAttachmentsInfo((CachedFBOMtl*)cfbo)};
     m_state.m_fboChanged = true;
+    // the pipeline depends on the active attachments, which can change without a new render pass (see draw_execute)
+    m_state.m_lastPipelineObj = nullptr;
 }
 
 void* MetalRenderer::texture_acquireTextureUploadBuffer(uint32 size)
@@ -1587,6 +1592,7 @@ void MetalRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 sl
 
     // Debug
     m_performanceMonitor.m_clears++;
+    PerfTelemetry::Get().mtlClearPasses.fetch_add(1, std::memory_order_relaxed);
 }
 
 LatteTexture* MetalRenderer::texture_createTextureEx(Latte::E_DIM dim, MPTR physAddress, MPTR physMipAddress, Latte::E_GX2SURFFMT format, uint32 width, uint32 height, uint32 depth, uint32 pitch, uint32 mipLevels, uint32 swizzle, Latte::E_HWTILEMODE tileMode, bool isDepth, bool isRenderTarget)
@@ -2020,6 +2026,26 @@ void MetalRenderer::surfaceCopy_copySurfaceWithFormatConversion(LatteTexture* so
     if (!LatteTexture_doesEffectiveRescaleRatioMatch(sourceTexture, srcMip, destinationTexture, dstMip))
     {
         cemuLog_logDebug(LogType::Force, "Metal surface copy with format conversion has mismatching dimensions");
+        PerfTelemetry::Get().rescaleRefusals.fetch_add(1, std::memory_order_relaxed);
+        // once per distinct pair of textures (up to 512 of them), with a running total of refusals
+        sint32 srcEffectiveWidth, srcEffectiveHeight, dstEffectiveWidth, dstEffectiveHeight;
+        sourceTexture->GetEffectiveSize(srcEffectiveWidth, srcEffectiveHeight, srcMip);
+        destinationTexture->GetEffectiveSize(dstEffectiveWidth, dstEffectiveHeight, dstMip);
+        static std::mutex s_refusalMutex;
+        static std::set<std::array<uint32, 12>> s_refusalKeys;
+        static uint64 s_refusalCount = 0;
+        const std::array<uint32, 12> key = {
+            (uint32)sourceTexture->width, (uint32)sourceTexture->height, (uint32)sourceTexture->format, (uint32)sourceTexture->tileMode, (uint32)srcEffectiveWidth, (uint32)srcEffectiveHeight,
+            (uint32)destinationTexture->width, (uint32)destinationTexture->height, (uint32)destinationTexture->format, (uint32)destinationTexture->tileMode, (uint32)dstEffectiveWidth, (uint32)dstEffectiveHeight};
+        std::lock_guard<std::mutex> refusalLock(s_refusalMutex);
+        ++s_refusalCount;
+        if (s_refusalKeys.size() < 512 && s_refusalKeys.emplace(key).second)
+        {
+            cemuLog_log(LogType::Force, "Rescale refusal (Metal surface copy with format conversion, scale ratio mismatch) #{} ({} total): src {}x{} effective {}x{} fmt {:04x} tile {} mip {} -> dst {}x{} effective {}x{} fmt {:04x} tile {} mip {}",
+                s_refusalKeys.size(), s_refusalCount,
+                sourceTexture->width, sourceTexture->height, srcEffectiveWidth, srcEffectiveHeight, (uint32)sourceTexture->format, (uint32)sourceTexture->tileMode, srcMip,
+                destinationTexture->width, destinationTexture->height, dstEffectiveWidth, dstEffectiveHeight, (uint32)destinationTexture->format, (uint32)destinationTexture->tileMode, dstMip);
+        }
         return;
     }
     if (sourceTexture->GetBPP() != destinationTexture->GetBPP())
@@ -2314,11 +2340,75 @@ void MetalRenderer::streamout_rendererFinishDrawcall()
     m_state.m_streamoutState = {};
 }
 
+// The state that may change between two draws of one draw sequence (see LatteCP_processCommandBuffer_continuousDrawPass:
+// vertex buffer strides through IT_SET_RESOURCE, the primitive type through IT_SET_CONFIG_REG), copied from
+// VulkanRendererCore.cpp's draw_calculateMinimalGraphicsPipelineHash. Context registers end a draw sequence, and the
+// shaders and framebuffer are only chosen at its start, but the context registers and shaders MetalPipelineCache's
+// CalculatePipelineHash reads are folded in as well: they cost a few loads and keep the fast path correct even if
+// one of them ever changed inside a sequence. The render target formats are covered by clearing the cached pipeline
+// whenever the framebuffer is bound or a new render pass starts.
+static uint64 MetalDraw_calculateMinimalGraphicsPipelineHash(const LatteFetchShader* fetchShader, const LatteDecompilerShader* vertexShader, const LatteDecompilerShader* geometryShader, const LatteDecompilerShader* pixelShader, const LatteContextRegister& lcr)
+{
+    uint64 stateHash = 0;
+
+    // fetch shader
+    for (auto& group : fetchShader->bufferGroups)
+    {
+        uint32 bufferStride = group.getCurrentBufferStride(lcr.GetRawView());
+        stateHash = std::rotl<uint64>(stateHash, 7);
+        stateHash += bufferStride * 3;
+    }
+
+    stateHash += fetchShader->getVkPipelineHashFragment();
+    stateHash = std::rotl<uint64>(stateHash, 7);
+
+    stateHash += lcr.GetRawView()[mmVGT_PRIMITIVE_TYPE];
+    stateHash = std::rotl<uint64>(stateHash, 7);
+
+    stateHash += lcr.GetRawView()[mmVGT_STRMOUT_EN];
+    stateHash = std::rotl<uint64>(stateHash, 7);
+
+    if (lcr.PA_CL_CLIP_CNTL.get_DX_RASTERIZATION_KILL())
+        stateHash += 0x333333;
+
+    // Metal additions (see above)
+    const uint32* ctxRegister = lcr.GetRawView();
+    stateHash = std::rotl<uint64>(stateHash, 7);
+    stateHash += (uint64)(uintptr_t)vertexShader;
+    stateHash = std::rotl<uint64>(stateHash, 13);
+    stateHash += (uint64)(uintptr_t)geometryShader;
+    stateHash = std::rotl<uint64>(stateHash, 13);
+    stateHash += (uint64)(uintptr_t)pixelShader;
+    stateHash = std::rotl<uint64>(stateHash, 13);
+    stateHash += (uint64)(uintptr_t)fetchShader;
+    stateHash = std::rotl<uint64>(stateHash, 7);
+    stateHash += ctxRegister[Latte::REGADDR::PA_SU_SC_MODE_CNTL];
+    stateHash = std::rotl<uint64>(stateHash, 7);
+    stateHash += ctxRegister[Latte::REGADDR::PA_CL_CLIP_CNTL];
+    stateHash = std::rotl<uint64>(stateHash, 7);
+    const uint32 colorControlReg = ctxRegister[Latte::REGADDR::CB_COLOR_CONTROL];
+    stateHash += colorControlReg;
+    stateHash = std::rotl<uint64>(stateHash, 7);
+    stateHash += ctxRegister[Latte::REGADDR::CB_TARGET_MASK];
+    const uint32 blendEnableMask = (colorControlReg >> 8) & 0xFF;
+    for (uint32 i = 0; i < 8; ++i)
+    {
+        if ((blendEnableMask & (1u << i)) == 0)
+            continue;
+        stateHash = std::rotl<uint64>(stateHash, 7);
+        stateHash += ctxRegister[Latte::REGADDR::CB_BLEND0_CONTROL + i];
+    }
+
+    return stateHash;
+}
+
 void MetalRenderer::draw_beginSequence()
 {
     PerfTelemetry::Get().drawSequences.fetch_add(1, std::memory_order_relaxed);
     PerfTelemetry::ScopedTimer sequenceTimer(PerfTelemetry::Get().drawSequenceNs);
     m_state.m_skipDrawSequence = false;
+    // a new sequence may select new shaders and render targets: the next draw looks its pipeline up again
+    m_state.m_lastPipelineObj = nullptr;
 
     // After a GPU error iOS ignores this app's GPU work; recording more only grows memory.
     if (LatteWait::Get().gpuError.load(std::memory_order_relaxed))
@@ -2515,8 +2605,28 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
     // Render pass
     auto renderCommandEncoder = GetRenderCommandEncoder();
 
-    // Render pipeline state
-    PipelineObject* pipelineObj = m_pipelineCache->GetRenderPipelineState(fetchShader, vertexShader, geometryShader, pixelShader, m_state.m_lastUsedFBO.m_attachmentsInfo, m_state.m_activeFBO.m_attachmentsInfo, m_state.m_activeFBO.m_fbo->m_size, count, LatteGPUState.contextNew);
+    // Render pipeline state. Within one draw sequence and one render pass only the state in the minimal hash can
+    // change, so a draw whose minimal hash matches the previous draw's reuses its pipeline without a cache lookup.
+    const uint64 minimalPipelineHash = MetalDraw_calculateMinimalGraphicsPipelineHash(fetchShader, vertexShader, geometryShader, pixelShader, LatteGPUState.contextNew);
+    PipelineObject* pipelineObj;
+    if (!m_state.m_isFirstDrawInRenderPass && m_state.m_lastPipelineObj && minimalPipelineHash == m_state.m_lastPipelineMinimalHash)
+    {
+        pipelineObj = m_state.m_lastPipelineObj;
+        PerfTelemetry::Get().pipelineFastPathHits.fetch_add(1, std::memory_order_relaxed);
+#ifdef CEMU_DEBUG_ASSERT
+        PipelineObject* pipelineObj2 = m_pipelineCache->GetRenderPipelineState(fetchShader, vertexShader, geometryShader, pixelShader, m_state.m_lastUsedFBO.m_attachmentsInfo, m_state.m_activeFBO.m_attachmentsInfo, m_state.m_activeFBO.m_fbo->m_size, count, LatteGPUState.contextNew);
+        if (pipelineObj != pipelineObj2)
+        {
+            cemu_assert_debug(false);
+        }
+#endif
+    }
+    else
+    {
+        pipelineObj = m_pipelineCache->GetRenderPipelineState(fetchShader, vertexShader, geometryShader, pixelShader, m_state.m_lastUsedFBO.m_attachmentsInfo, m_state.m_activeFBO.m_attachmentsInfo, m_state.m_activeFBO.m_fbo->m_size, count, LatteGPUState.contextNew);
+        m_state.m_lastPipelineObj = pipelineObj;
+        m_state.m_lastPipelineMinimalHash = minimalPipelineHash;
+    }
     if (!pipelineObj->m_pipeline)
         return;
 
@@ -2959,7 +3069,10 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
 
     // Debug
     if (fetchVertexManually)
+    {
         m_performanceMonitor.m_manualVertexFetchDraws++;
+        PerfTelemetry::Get().mtlManualFetchDraws.fetch_add(1, std::memory_order_relaxed);
+    }
     if (usesGeometryShader)
         m_performanceMonitor.m_meshDraws++;
     if (primitiveMode == LattePrimitiveMode::TRIANGLE_FAN)
@@ -3413,6 +3526,7 @@ MTL::RenderCommandEncoder* MetalRenderer::GetTemporaryRenderCommandEncoder(MTL::
 
     // Debug
     m_performanceMonitor.m_renderPasses++;
+    PerfTelemetry::Get().mtlRenderPasses.fetch_add(1, std::memory_order_relaxed);
 
     return renderCommandEncoder;
 }
@@ -3477,11 +3591,13 @@ MTL::RenderCommandEncoder* MetalRenderer::GetRenderCommandEncoder(bool forceRecr
     // Update state
     m_state.m_lastUsedFBO = m_state.m_activeFBO;
     m_state.m_isFirstDrawInRenderPass = true;
+    m_state.m_lastPipelineObj = nullptr; // the pipeline depends on the pass's attachments (see draw_execute)
 
     ResetEncoderState();
 
     // Debug
     m_performanceMonitor.m_renderPasses++;
+    PerfTelemetry::Get().mtlRenderPasses.fetch_add(1, std::memory_order_relaxed);
 
     return renderCommandEncoder;
 }
@@ -3506,6 +3622,7 @@ MTL::ComputeCommandEncoder* MetalRenderer::GetComputeCommandEncoder()
     LabelEncoder(computeCommandEncoder, "compute");
     m_commandEncoder = computeCommandEncoder;
     m_encoderType = MetalEncoderType::Compute;
+    PerfTelemetry::Get().mtlComputeEncoders.fetch_add(1, std::memory_order_relaxed);
 
     ResetEncoderState();
 
@@ -3532,6 +3649,7 @@ MTL::BlitCommandEncoder* MetalRenderer::GetBlitCommandEncoder()
     LabelEncoder(blitCommandEncoder, "blit");
     m_commandEncoder = blitCommandEncoder;
     m_encoderType = MetalEncoderType::Blit;
+    PerfTelemetry::Get().mtlBlitEncoders.fetch_add(1, std::memory_order_relaxed);
 
     ResetEncoderState();
 
@@ -3893,12 +4011,29 @@ void MetalRenderer::UpdateMemoryStatsAndRelievePressure()
     // runs with ~520 MB left against a 650 MB mark) used to lose a few textures every half second, each one decoded
     // again on its next use: up to 1.4 s of texture decoding per 5 s and a hitch each time. So, above the critical
     // mark, only textures idle for the profile's age are taken, and a pass that frees little backs off (1 s doubling
-    // to 30 s) until free memory falls further. Below the critical mark, or on an iOS memory warning, it is immediate.
-    const bool urgent = evictionRequested || available < criticalMark;
+    // to 30 s) until free memory falls further. On an iOS memory warning it is immediate.
+    //
+    // Below the critical mark (and with no memory warning) a pass used to delete every deleteable texture regardless
+    // of age, 200 at a time, every half second. A scene that sits just under the mark then threw away textures it was
+    // still drawing a few frames apart and decoded them again on their next use (a BC texture costs a re-decode and a
+    // re-encode each time). So a critical pass now takes the textures idle the longest first, skips restorable ones
+    // used in the last evictCriticalIdleMillis and small ones that free little, stops once it has freed enough to get
+    // back toward the low mark, and backs off (1 s doubling to 8 s) unless free memory keeps falling. An iOS memory
+    // warning (requested) still deletes everything it can at once, exactly as before.
+    const bool requested = evictionRequested;
+    const bool critical = !requested && available < criticalMark;
+    const bool urgent = requested || critical;
+    const bool fellFurther = m_lastEvictAvailable != 0 && available + 48 * MB < m_lastEvictAvailable;
     if (!urgent)
     {
-        const bool fellFurther = m_lastEvictAvailable != 0 && available + 48 * MB < m_lastEvictAvailable;
         if (!fellFurther && m_evictBackoffMs != 0 && now - m_lastEvictPass < std::chrono::milliseconds(m_evictBackoffMs))
+            return;
+    }
+    else if (critical)
+    {
+        // the backoff may still hold the longer value of a pass above the critical mark; a critical pass waits 8 s at most
+        const uint32 criticalBackoffMs = std::min<uint32>(m_evictBackoffMs, 8000);
+        if (!fellFurther && criticalBackoffMs != 0 && now - m_lastEvictPass < std::chrono::milliseconds(criticalBackoffMs))
             return;
     }
     m_lastEvictPass = now;
@@ -3910,20 +4045,85 @@ void MetalRenderer::UpdateMemoryStatsAndRelievePressure()
     std::vector<LatteTexture*> candidates = LatteTC_GetDeleteableTextures();
     uint32 deleted = 0;
     uint64 freedBytes = 0;
-    for (LatteTexture* texture : candidates)
+    if (!critical)
     {
-        if (deleted >= 200)
-            break;
-        if (minIdleMs != 0 && (idleTickNow - texture->lastAccessTick) < minIdleMs)
-            continue;
-        // deleting one texture can delete related ones, so make sure this one is still alive
-        const auto& live = LatteTexture::GetAllTextures();
-        if (std::find(live.begin(), live.end(), texture) == live.end())
-            continue;
-        if (auto* mtlTexture = static_cast<LatteTextureMtl*>(texture)->GetTexture())
-            freedBytes += mtlTexture->allocatedSize();
-        LatteTexture_Delete(texture);
-        ++deleted;
+        for (LatteTexture* texture : candidates)
+        {
+            if (deleted >= 200)
+                break;
+            if (minIdleMs != 0 && (idleTickNow - texture->lastAccessTick) < minIdleMs)
+                continue;
+            // deleting one texture can delete related ones, so make sure this one is still alive
+            const auto& live = LatteTexture::GetAllTextures();
+            if (std::find(live.begin(), live.end(), texture) == live.end())
+                continue;
+            if (auto* mtlTexture = static_cast<LatteTextureMtl*>(texture)->GetTexture())
+                freedBytes += mtlTexture->allocatedSize();
+            LatteTexture_Delete(texture);
+            ++deleted;
+        }
+    }
+    else
+    {
+        // enough to get back toward the low mark, at least 16 MB and at most 32 MB per pass
+        const uint64 shortfall = lowMark > available ? lowMark - available : 0;
+        const uint64 target = std::clamp<uint64>(shortfall, 16 * MB, 32 * MB);
+        const uint32 criticalIdleMs = DeviceCaps::GetBudgets().evictCriticalIdleMillis;
+        // idle the longest first (unsigned tick difference, so a wrapped tick counter still orders correctly)
+        std::sort(candidates.begin(), candidates.end(), [idleTickNow](const LatteTexture* l, const LatteTexture* r) {
+            return (uint32)(idleTickNow - l->lastAccessTick) > (uint32)(idleTickNow - r->lastAccessTick);
+        });
+        // Sort the candidates into the two groups while every one of them is still known to be alive, so the
+        // liveness check below (a search of all live textures) runs only for the few actually about to be deleted,
+        // not for every candidate on every pass.
+        // GPU-written candidates are only ever deleteable once the game has overwritten their memory
+        // (LatteTC_GetDeleteableTextures): their contents are already stale, so they go first and with no further filter.
+        // Restorable ones must be idle long enough and large enough to be worth decoding again.
+        std::vector<LatteTexture*> staleGpuWritten;
+        std::vector<std::pair<uint64, LatteTexture*>> restorable;
+        for (LatteTexture* texture : candidates)
+        {
+            if (texture->isUpdatedOnGPU)
+            {
+                staleGpuWritten.emplace_back(texture);
+                continue;
+            }
+            if ((uint32)(idleTickNow - texture->lastAccessTick) < criticalIdleMs)
+                continue;
+            auto* mtlTexture = static_cast<LatteTextureMtl*>(texture)->GetTexture();
+            if (!mtlTexture)
+                continue;
+            const uint64 size = mtlTexture->allocatedSize();
+            if (size < 64 * 1024)
+                continue;
+            restorable.emplace_back(size, texture);
+        }
+        for (LatteTexture* texture : staleGpuWritten)
+        {
+            if (deleted >= 200)
+                break;
+            // deleting one texture can delete related ones, so make sure this one is still alive
+            const auto& live = LatteTexture::GetAllTextures();
+            if (std::find(live.begin(), live.end(), texture) == live.end())
+                continue;
+            if (auto* mtlTexture = static_cast<LatteTextureMtl*>(texture)->GetTexture())
+                freedBytes += mtlTexture->allocatedSize();
+            LatteTexture_Delete(texture);
+            ++deleted;
+        }
+        // then the restorable ones, idle the longest first, until the target is freed
+        for (const auto& [size, texture] : restorable)
+        {
+            if (deleted >= 200 || freedBytes >= target)
+                break;
+            // deleting one texture can delete related ones, so make sure this one is still alive
+            const auto& live = LatteTexture::GetAllTextures();
+            if (std::find(live.begin(), live.end(), texture) == live.end())
+                continue;
+            freedBytes += size;
+            LatteTexture_Delete(texture);
+            ++deleted;
+        }
     }
     // Textures the GPU wrote (render targets) cannot be restored from guest memory: the next use finds whatever the
     // CPU last left there, usually nothing, and the surface comes back black or stale until the game redraws it. So
@@ -3970,13 +4170,31 @@ void MetalRenderer::UpdateMemoryStatsAndRelievePressure()
         else
             m_evictBackoffMs = 0;
     }
+    else if (critical)
+    {
+        // a critical pass that deleted something waits before the next one, however much it freed, unless free
+        // memory keeps falling (fellFurther above); the backoff resets only once free memory is back over the low mark
+        m_lastEvictAvailable = available;
+        if (deleted > 0)
+            m_evictBackoffMs = std::min<uint32>(8000, m_evictBackoffMs == 0 ? 1000 : m_evictBackoffMs * 2);
+        else
+            m_evictBackoffMs = 0;
+    }
     else
         m_evictBackoffMs = 0;
+    if (critical)
+    {
+        PerfTelemetry::Get().evictPassesCritical.fetch_add(1, std::memory_order_relaxed);
+        PerfTelemetry::Get().texturesEvictedCritical.fetch_add(deleted, std::memory_order_relaxed);
+    }
+    else if (requested)
+        PerfTelemetry::Get().evictPassesRequested.fetch_add(1, std::memory_order_relaxed);
     if (deleted > 0)
     {
         w.texturesEvicted.fetch_add(deleted, std::memory_order_relaxed);
         if (m_memoryPressureLogs++ < 12)
-            cemuLog_log(LogType::Force, "Metal: memory is low ({} MB left), deleted {} unused textures (about {} MB)", os_proc_available_memory() / MB, deleted, freedBytes / MB);
+            cemuLog_log(LogType::Force, "Metal: memory is low ({} MB left, {}), deleted {} unused textures (about {} MB)", os_proc_available_memory() / MB,
+                requested ? "requested" : (critical ? "critical" : "below the low mark"), deleted, freedBytes / MB);
     }
     if (evictionRequested)
         w.evictionPasses.fetch_add(1);
@@ -4515,7 +4733,10 @@ bool MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
         }
         if (shader->uniform.loc_fragCoordScale >= 0)
         {
-            LatteMRT::GetCurrentFragCoordScale(GET_UNIFORM_DATA_PTR(shader->uniform.loc_fragCoordScale));
+            float coordScale[4];
+            LatteMRT::GetCurrentFragCoordScale(coordScale);
+            // MSL declares fragCoordScale as float2: writing all four floats would overwrite the first texScale after it
+            memcpy(GET_UNIFORM_DATA_PTR(shader->uniform.loc_fragCoordScale), coordScale, sizeof(float) * 2);
         }
         if (shader->uniform.loc_baseVertex >= 0)
             *reinterpret_cast<sint32*>(GET_UNIFORM_DATA_PTR(shader->uniform.loc_baseVertex)) = m_state.m_drawResources.baseVertex;
@@ -4706,6 +4927,7 @@ void MetalRenderer::ClearColorTextureInternal(MTL::Texture* mtlTexture, sint32 s
 
     // Debug
     m_performanceMonitor.m_clears++;
+    PerfTelemetry::Get().mtlClearPasses.fetch_add(1, std::memory_order_relaxed);
 }
 
 void MetalRenderer::CopyBufferToBuffer(MTL::Buffer* src, uint32 srcOffset, MTL::Buffer* dst, uint32 dstOffset, uint32 size, MTL::RenderStages after, MTL::RenderStages before)

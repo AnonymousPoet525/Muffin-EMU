@@ -201,6 +201,8 @@ struct MetalActiveFBOState
     MetalAttachmentsInfo m_attachmentsInfo;
 };
 
+struct PipelineObject;
+
 struct MetalState
 {
     MetalEncoderState m_encoderState{};
@@ -209,6 +211,11 @@ struct MetalState
 
     bool m_skipDrawSequence = false;
     bool m_isFirstDrawInRenderPass = true;
+
+    // The previous draw's pipeline and the hash of the state that can change between two draws of one draw sequence
+    // inside one render pass (draw_execute). Cleared whenever the sequence, the render pass or the framebuffer changes.
+    PipelineObject* m_lastPipelineObj = nullptr;
+    uint64 m_lastPipelineMinimalHash = 0;
 
     MetalActiveFBOState m_activeFBO;
     // If the FBO changes, but it's the same FBO as the last one with some omitted attachments, this FBO doesn't change

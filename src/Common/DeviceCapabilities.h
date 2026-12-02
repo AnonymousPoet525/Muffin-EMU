@@ -130,15 +130,19 @@ namespace DeviceCaps
 		uint32_t maxHostThreads = 3;                          // most host threads the emulated cores may use here (1 to 3)
 		int32_t evictionShiftPercent = 0;                     // memory profile: start texture eviction earlier (+) or later (-)
 		uint32_t evictIdleMillis = 5000;                      // above the critical mark, only evict textures idle at least this long
+		uint32_t evictCriticalIdleMillis = 1500;              // below the critical mark, only evict restorable textures idle at least this long
 	};
 
 	// The player's memory profile (Settings > CPU > Memory profile). Applied to the budgets below when a game starts;
 	// see SetMemoryProfile for when a change takes effect.
-	//   LowMemory:   smaller GPU buffer cache, staging and readback rings; texture eviction starts 10 points earlier.
-	//                For large games on 4 GB devices: fewer out-of-memory closes, more texture re-uploads.
+	//   LowMemory:   a smaller GPU buffer cache, staging chunk and readback ring; the low eviction mark moves 10 points
+	//                of the launch headroom earlier and the critical mark 5 (the absolute floors in EvictionMarks can
+	//                outweigh the shift), and textures need less idle time before they are evicted. Uses less memory
+	//                at the cost of more texture re-uploads; it does not change how much memory a game itself needs.
 	//   Balanced:    the device tier's budgets unchanged (the default, and what every earlier build used).
-	//   Performance: a larger staging ring (fewer upload stalls) and eviction 5 points later, so textures stay
-	//                resident longer (fewer re-uploads, less stutter), at the cost of more memory in use.
+	//   Performance: a larger staging chunk (up to 64 MB, so no change where it is already 64 MB) and the low eviction
+	//                mark 5 points later (the critical mark 2), and textures must sit idle longer before they are evicted.
+	//                Keeps more textures resident when memory allows, at the cost of more memory in use.
 	enum class MemoryProfile : uint8_t { LowMemory = 0, Balanced = 1, Performance = 2 };
 
 	inline const char* MemoryProfileName(MemoryProfile p)
@@ -220,12 +224,14 @@ namespace DeviceCaps
 			b.textureReadbackBytes = std::max<uint64_t>(16 * MB, b.textureReadbackBytes / 2);
 			b.evictionShiftPercent = 10;
 			b.evictIdleMillis = 2000;
+			b.evictCriticalIdleMillis = 500;
 		}
 		else if (profile == MemoryProfile::Performance)
 		{
 			b.stagingChunkBytes = std::min<uint64_t>(b.stagingChunkBytes * 2, 64 * MB);
 			b.evictionShiftPercent = -5;
 			b.evictIdleMillis = 10000;
+			b.evictCriticalIdleMillis = 3000;
 		}
 		// The emulated console has three cores; a mode with N host threads needs N performance cores.
 		const uint32_t hostCores = info.perfCores != 0 ? info.perfCores : info.logicalCores;

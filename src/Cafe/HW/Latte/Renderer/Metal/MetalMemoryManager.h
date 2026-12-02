@@ -170,7 +170,10 @@ private:
     size_t m_bufferCacheSize = 0;
     MTL::Buffer* m_importedMemoryBuffer = nullptr;
     bool m_importedRegistered = false; // registered with the MMU as a GPU mapping of guest memory
-    MetalBufferCacheMode m_metalBufferCacheMode;
+    // Set by InitBufferCache. MetalRenderer's constructor reads it earlier (NeedsReducedLatency picks the default commit
+    // threshold), when it used to be uninitialized; Auto (0, what the freshly allocated object held in practice) keeps
+    // that read answering false, so the threshold stays 196 as before.
+    MetalBufferCacheMode m_metalBufferCacheMode = MetalBufferCacheMode::Auto;
     MPTR m_importedMemBaseAddress;
     size_t m_hostAllocationSize = 0;
     MetalSharedBufferTracker m_sharedTracker;

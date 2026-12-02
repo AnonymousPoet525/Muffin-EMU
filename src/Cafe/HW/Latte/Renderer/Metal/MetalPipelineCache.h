@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "Cafe/HW/Latte/Renderer/Metal/MetalPipelineCompiler.h"
+#include "util/containers/robin_hood.h"
 #include "util/helpers/ConcurrentQueue.h"
 #include "util/helpers/fspinlock.h"
 #include "util/math/vector2.h"
@@ -54,7 +55,8 @@ public:
 private:
     class MetalRenderer* m_mtlr;
 
-    std::map<uint64, PipelineObject*> m_pipelineCache;
+    // node map: GetRenderPipelineState holds a reference to an entry while it may insert more
+    robin_hood::unordered_node_map<uint64, PipelineObject*> m_pipelineCache;
     FSpinlock m_pipelineCacheLock;
 
 	std::thread* m_pipelineCacheStoreThread{nullptr};
