@@ -8,6 +8,8 @@
 #include <xbyak_aarch64_util.h>
 
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <thread>
 #include <unordered_map>
@@ -77,18 +79,30 @@ void PPCRecompiler_getMappedCodeStats(uint64_t& mappedBytes, uint64_t& codeBytes
 	functions = g_jitMappedFunctions.load(std::memory_order_relaxed);
 }
 
+// In arena mode the code is assembled in plain heap scratch buffers and only copied into the arena once its final size
+// is known (finalize). AutoGrow doubles the buffer as code is emitted (4 KB, 8 KB, ...), and when every step took an
+// arena range of that doubled size the arena fragmented: a large function needed a free range several times its real
+// size, and the arena ran out of ranges long before it ran out of bytes. Copying is valid because the generated code
+// is position independent: branches and labels are encoded as offsets from the code start (calcJmpAddress does
+// nothing, align() is not used), and the code was already written at rwAlias to run at rxAlias.
 class AArch64Allocator : public Allocator
 {
     const bool m_dualMap = PPCRecompiler_isDualMapJITEnabled();
     const bool m_useArena;
-    std::unordered_map<uint32_t*, DualMapRegion> m_allocations;
+    std::unordered_map<uint32_t*, DualMapRegion> m_allocations; // mappings, when not using the arena
+    std::unordered_map<uint32_t*, size_t> m_scratch;             // heap scratch buffers and their sizes, arena mode only
     uint32_t* m_released = nullptr;
+
+    void freeScratch(std::unordered_map<uint32_t*, size_t>::iterator it)
+    {
+        uint32_t* ptr = it->first;
+        m_scratch.erase(it);
+        std::free(ptr);
+    }
 
     void releaseMapping(const DualMapRegion& region)
     {
-        if (m_useArena)
-            PPCRecompiler_releaseJitArena(region);
-        else if (m_dualMap)
+        if (m_dualMap)
             PPCRecompiler_freeDualMap(region);
         else
         {
@@ -109,10 +123,25 @@ class AArch64Allocator : public Allocator
         if (!size || size > std::numeric_limits<size_t>::max() - (alignment - 1))
             throw Error(ERR_CANT_ALLOC);
         size = (size + alignment - 1) & ~(alignment - 1);
-        DualMapRegion region;
         if (m_useArena)
-            region = PPCRecompiler_allocateJitArena(size);
-        else if (m_dualMap)
+        {
+            // malloc returns memory aligned for any fundamental type (16 bytes on arm64), more than instructions need.
+            auto* ptr = static_cast<uint32_t*>(std::malloc(size));
+            if (!ptr)
+                throw Error(ERR_CANT_ALLOC);
+            try
+            {
+                m_scratch.emplace(ptr, size);
+            }
+            catch (...)
+            {
+                std::free(ptr);
+                throw;
+            }
+            return ptr;
+        }
+        DualMapRegion region;
+        if (m_dualMap)
             region = PPCRecompiler_allocateDualMap(size);
         else
         {
@@ -144,6 +173,14 @@ class AArch64Allocator : public Allocator
     {
         if (!ptr || ptr == m_released)
             return;
+        if (m_useArena)
+        {
+            auto scratch = m_scratch.find(ptr);
+            if (scratch == m_scratch.end())
+                throw Error(ERR_BAD_PARAMETER);
+            freeScratch(scratch);
+            return;
+        }
         auto it = m_allocations.find(ptr);
         if (it == m_allocations.end())
             throw Error(ERR_BAD_PARAMETER);
@@ -155,19 +192,26 @@ class AArch64Allocator : public Allocator
 
     DualMapRegion finalize(uint32_t* ptr, size_t size)
     {
+        if (m_useArena)
+        {
+            const size_t scratchSize = m_scratch.at(ptr);
+            if (!size || size > scratchSize)
+                throw Error(ERR_BAD_PARAMETER);
+            // scratchSize is a multiple of 16, so this cannot overflow or exceed it.
+            const size_t used = (size + 15) & ~size_t(15);
+            // On failure the scratch buffer stays registered and the CodeArray destructor frees it.
+            const DualMapRegion region = PPCRecompiler_allocateJitArena(used);
+            if (!region.rwAlias || !region.rxAlias)
+                throw Error(ERR_CANT_ALLOC);
+            std::memcpy(region.rwAlias, ptr, size);
+            if (region.size > size)
+                std::memset((uint8_t*)region.rwAlias + size, 0, region.size - size);
+            PPCRecompiler_flushInstructionCache(region.rxAlias, region.size);
+            return region;
+        }
         auto& region = m_allocations.at(ptr);
         if (!size || size > region.size)
             throw Error(ERR_BAD_PARAMETER);
-        if (m_useArena)
-        {
-            const size_t used = (size + 15) & ~size_t(15);
-            if (used < region.size)
-            {
-                PPCRecompiler_releaseJitArena({(uint8_t*)region.rwAlias + used,
-                    (uint8_t*)region.rxAlias + used, region.size - used});
-                region.size = used;
-            }
-        }
         if (!m_dualMap && !CodeArray::protect(ptr, region.size, CodeArray::PROTECT_RE))
             throw Error(ERR_CANT_PROTECT);
 #if !defined(_WIN32)
@@ -184,20 +228,26 @@ class AArch64Allocator : public Allocator
         }
 #endif
         PPCRecompiler_flushInstructionCache(region.rxAlias, size);
-        if (!m_useArena)
-        {
-            // W^X and per-function dual mappings take whole pages (16 KB on iOS) for every translated function, however
-            // small: counted so the memory report can show what that costs (see PPCRecompiler_getMappedCodeStats).
-            g_jitMappedBytes.fetch_add(region.size, std::memory_order_relaxed);
-            g_jitCodeBytes.fetch_add(size, std::memory_order_relaxed);
-            g_jitMappedFunctions.fetch_add(1, std::memory_order_relaxed);
-        }
+        // W^X and per-function dual mappings take whole pages (16 KB on iOS) for every translated function, however
+        // small: counted so the memory report can show what that costs (see PPCRecompiler_getMappedCodeStats).
+        g_jitMappedBytes.fetch_add(region.size, std::memory_order_relaxed);
+        g_jitCodeBytes.fetch_add(size, std::memory_order_relaxed);
+        g_jitMappedFunctions.fetch_add(1, std::memory_order_relaxed);
         return region;
     }
 
+    // Called once the code has been finalized: the CodeArray must not free it afterwards. In arena mode the code now
+    // lives in the arena, so the scratch buffer is freed here.
     void detach(uint32_t* ptr)
     {
-        m_allocations.erase(ptr);
+        if (m_useArena)
+        {
+            auto scratch = m_scratch.find(ptr);
+            if (scratch != m_scratch.end())
+                freeScratch(scratch);
+        }
+        else
+            m_allocations.erase(ptr);
         m_released = ptr;
     }
 };

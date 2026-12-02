@@ -285,6 +285,7 @@ struct DualMapArena
     DualMapRegion region;
     std::mutex mutex;
     std::map<size_t, size_t> freeRanges;
+    bool exhaustionLogged = false; // guarded by mutex
 
     bool init(size_t size)
     {
@@ -324,7 +325,22 @@ struct DualMapArena
             return {(uint8*)region.rwAlias + pos, (uint8*)region.rxAlias + pos, size};
         }
         PerfTelemetry::Get().jitArenaAllocFails.fetch_add(1, std::memory_order_relaxed);
-        cemuLog_log(LogType::Force, "JIT arena: no free range for {} bytes", size);
+        // Logged once per arena: once it is exhausted every new function fails the same way, and the
+        // jitArenaAllocFails counter keeps the count.
+        if (!exhaustionLogged)
+        {
+            exhaustionLogged = true;
+            size_t freeBytes = 0;
+            size_t largestFree = 0;
+            for (const auto& r : freeRanges)
+            {
+                freeBytes += r.second;
+                largestFree = std::max(largestFree, r.second);
+            }
+            cemuLog_log(LogType::Force, "JIT arena: exhausted, no free range for {} bytes ({} KB free in {} ranges, largest {} KB); "
+                "functions that do not fit stay in the interpreter, further failures are counted but not logged",
+                size, freeBytes / 1024, freeRanges.size(), largestFree / 1024);
+        }
         return {};
     }
 
@@ -370,6 +386,7 @@ struct DualMapArena
     {
         std::lock_guard lock(mutex);
         freeRanges.clear();
+        exhaustionLogged = false;
         if (region.size)
             freeRanges.emplace(0, region.size);
 
@@ -894,6 +911,16 @@ bool PPCRecompiler_ApplyIMLPasses(ppcImlGenContext_t& ppcImlGenContext)
 	return true;
 }
 
+// Frees a translated function that was never published. Its arena range can be returned at once: nothing was written
+// to the jump table for it, so no thread can be running its code. (Unlike PPCRecompiler_deleteFunction, whose code may
+// still be executing and is therefore never returned to the arena.)
+static void PPCRecompiler_discardUnpublishedFunction(PPCRecFunction_t* ppcRecFunc)
+{
+    if (s_dualMapJITEnabled && ppcRecFunc->dualMapRegion.rwAlias && ppcRecFunc->dualMapRegion.size)
+        s_jitArena.release(ppcRecFunc->dualMapRegion);
+    delete ppcRecFunc;
+}
+
 bool PPCRecompiler_makeRecompiledFunctionActive(uint32 initialEntryPoint, PPCFunctionBoundaryTracker::PPCRange_t& range, PPCRecFunction_t* ppcRecFunc, std::vector<std::pair<MPTR, uint32>>& entryPoints)
 {
     // update jump table
@@ -904,7 +931,7 @@ bool PPCRecompiler_makeRecompiledFunctionActive(uint32 initialEntryPoint, PPCFun
     if (ppcRecompilerInstanceData->ppcRecompilerDirectJumpTable[initialEntryPoint / 4] != PPCRecompiler_leaveRecompilerCode_visited)
     {
         PPCRecompilerState.recompilerSpinlock.unlock();
-        delete ppcRecFunc;
+        PPCRecompiler_discardUnpublishedFunction(ppcRecFunc);
         return false;
     }
     
@@ -928,7 +955,7 @@ bool PPCRecompiler_makeRecompiledFunctionActive(uint32 initialEntryPoint, PPCFun
     {
         PPCRecompiler_resetVisitedMarkersForFunction(ppcRecFunc);
         PPCRecompilerState.recompilerSpinlock.unlock();
-        delete ppcRecFunc;
+        PPCRecompiler_discardUnpublishedFunction(ppcRecFunc);
         return false;
     }
     
