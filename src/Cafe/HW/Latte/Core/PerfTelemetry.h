@@ -52,6 +52,10 @@ namespace PerfTelemetry
 		// BC to ASTC re-encode on a GPU without BC). Wall time on the calling thread, per slice.
 		std::atomic<uint32_t> textureDecodes{0};
 		std::atomic<uint64_t> textureDecodeNs{0};
+		// Time the GPU thread spends turning one game draw into Metal commands, and the part of that spent binding
+		// textures, buffers and argument buffers (MetalRenderer::draw_execute / BindStageResources).
+		std::atomic<uint64_t> drawExecuteNs{0};
+		std::atomic<uint64_t> drawBindNs{0};
 
 		// PPC recompiler
 		std::atomic<uint32_t> jitBlocks{0};

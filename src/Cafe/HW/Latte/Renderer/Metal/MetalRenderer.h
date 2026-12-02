@@ -7,6 +7,8 @@
 #include "Cafe/HW/Latte/Renderer/Metal/MetalOutputShaderCache.h"
 #include "Cafe/HW/Latte/Renderer/Metal/MetalAttachmentsInfo.h"
 #include "Common/DeviceCapabilities.h"
+#include <unordered_set>
+#include <vector>
 
 enum MetalGeneralShaderType
 {
@@ -476,6 +478,31 @@ public:
         return m_state.m_encoderState;
     }
 
+    // useResource() once per resource, usage and stage within a render encoder. Residency is encoder state, so a
+    // declaration made earlier in the same encoder already covers every later draw; repeating it for every texture and
+    // buffer of every draw was a large part of the per-draw cost (thousands of draws per frame in some games). Each
+    // resource is retained until the encoder ends, so a freed object's address can never stand for a new resource.
+    void UseResourceOnce(MTL::RenderCommandEncoder* encoder, MTL::Resource* resource, MTL::ResourceUsage usage, MTL::RenderStages stages)
+    {
+        if (!resource)
+            return;
+        // iOS and macOS user addresses fit in 48 bits: usage and stages go in the bits above
+        const uint64 key = (uint64)(uintptr_t)resource ^ ((uint64)usage << 48) ^ ((uint64)stages << 56);
+        if (!m_residencyDeclared.insert(key).second)
+            return;
+        resource->retain();
+        m_residencyRetained.push_back(resource);
+        encoder->useResource(resource, usage, stages);
+    }
+
+    void ClearResidencyDeclarations()
+    {
+        for (MTL::Resource* resource : m_residencyRetained)
+            resource->release();
+        m_residencyRetained.clear();
+        m_residencyDeclared.clear();
+    }
+
     void SetBuffer(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, MTL::Buffer* buffer, size_t offset, uint32 index);
     void SetTexture(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, MTL::Texture* texture, uint32 index);
     void SetSamplerState(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, MTL::SamplerState* samplerState, uint32 index);
@@ -627,6 +654,10 @@ private:
 	bool m_hasUnifiedMemory;
 	bool m_supportsMetal3;
 	bool m_supportsMeshShaders;
+
+	// see UseResourceOnce: what the current render encoder has already been told it uses
+	std::unordered_set<uint64> m_residencyDeclared;
+	std::vector<MTL::Resource*> m_residencyRetained;
 	MTL::ArgumentBuffersTier m_argumentBufferTier{MTL::ArgumentBuffersTier1};
 	uint32 m_maxArgumentBufferSamplerCount{};
 	uint32 m_recommendedMaxVRAMUsage;
