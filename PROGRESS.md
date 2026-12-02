@@ -56,22 +56,57 @@ gameplay has been logged yet, so its worst scenes are unknown.
    buffer (all textures and samplers). Swap Force binds 10x cheaper because it does not do this.
    Fixed in 26b7d28 (support buffer bound directly at buffer index 1).
 
+## Investigation result (workflow wf_d58b721a-46a, completed 2026-12-02)
+
+10 findings confirmed by skeptics, 15 refuted or uncertain. Full plan saved in the session scratchpad
+(integration-plan.txt). None of the confirmed items is the big castle win: that is 26b7d28 (unmeasured).
+Confirmed, implemented as six batches on disjoint files:
+- A (Metal + telemetry): "perf gpu 5s" line (render passes, clears, blit/compute encoders, manual-fetch
+  draws, pipeline fast-path %, critical/requested eviction, rescale refusals); fragCoordScale wrote 16 bytes
+  into a float2 slot and overwrote the first texScale (correctness, since the initial import); critical
+  eviction below the critical mark gets an idle minimum, oldest-first order, byte target and backoff
+  (DI evicted ~14 textures/s with 250-1,600 ms re-decode spikes); Vulkan-style pipeline fast path for
+  non-first draws in a pass + robin_hood map; m_metalBufferCacheMode read before init.
+- B (JIT): code arena fragments until compiling stops for good (both DI sessions at 229/256 MB, 318
+  functions left interpreted); copy finished code into exact-size arena allocations.
+- C (HLE): unsupported-call path took two mutexes + fmt::format per call (~3,400 calls/s in DI);
+  GX2DebugTagUserString(VA) registered as no-ops.
+- D (shaders): Metal binary archive disabled on iOS (saves always failed, 8.6-10 s of serialize bursts
+  per session; the OS pipeline cache serves loads).
+- E (core): once-per-key render-target inventory and rescale-refusal logs (prerequisite for any
+  internal-resolution pack).
+- F (Swift UI): render scale is presentation only; thermal "battery saver" no longer auto-drops it.
+
+Refuted/uncertain, do not retry without new evidence (details in the plan file): direct texture/sampler
+binding (wait for the "perf bind" line; needs the duplicate [[sampler]] fix first), argument-binding
+memcmp, bigger GX2 command buffers, compile-thread QoS (would raise priority), ASTC helper threads,
+removing the forced mid-pass commit, texture renaming for 2048x1 uploads, folding clears into load
+actions, readback without commit, upload pre-pass, memory profiles in DI (no gain), internal-resolution
+packs for DI/SF now (DI 22:06 stretch is CPU~=GPU, SF worst windows are PPC-bound).
+
 ## Commits not yet built (on top of build 46796203924 = 1c646a6)
 
 - 26b7d28 Metal: support buffer bound directly; "perf bind" breakdown line; ASTC cache hit/convert
   counts; title-stop step logging; perf sampler ignores the frame-counter reset at stop.
+- 6a6aa45 batch A (Metal: pipeline fast path, critical eviction, fragCoordScale fix, "perf gpu" line).
+- 81c09aa batch B (JIT arena: scratch + exact-size copy).
+- e7a353e batch C (HLE unsupported-call fast path, GX2DebugTagUserString no-ops).
+- 7e25e1f batch D (binary archive off on iOS).
+- 7bdd992 batch E (render-target inventory / rescale-refusal logs).
+- 0cb2305 batch F (iOS: render scale honest, thermal no longer lowers it).
+Each batch was implemented by one agent on its own files, reviewed adversarially, fixed (A: critical eviction
+was O(candidates x textures); now one pre-split pass), then integrator-reviewed. Not compiled yet (CI only).
 
 ## Current step
 
-Phase: parallel subsystem investigation (workflow), then adversarial verification, then
-implementation by a single integrator, review, local commit. No push/build until the user says so.
-
-PAUSED by the user on 2026-12-02 (workflow stopped mid-investigation; nothing implemented from it yet).
-Resume only when asked. Paused: workflow `muffin-perf-investigation`, run wf_d58b721a-46a (8 read-only investigators:
-metal-draw, latte-core, cpu-jit, gpu-metal, shaders-pipelines, memory-textures, resolution-scaling,
-swap-force; one skeptic per top finding; an integration planner). If interrupted, resume it with
-Workflow({scriptPath: <session workflows/scripts/muffin-perf-investigation-wf_d58b721a-46a.js>,
-resumeFromRunId: "wf_d58b721a-46a"}); finished agents return from cache.
+All six batches committed locally (not pushed, not built). Waiting for the user to allow push + artifacts-only
+build, then a device run. Next device run, DI castle 15 min and SF combat/many enemies/character swap:
+- "perf bind": binding us/draw after 26b7d28; if still >10 us with argument buffers encoded >0.5/draw,
+  direct texture/sampler binding is next (needs the duplicate [[sampler]] fix first).
+- "perf gpu": passes/frame in GPU-bound stretches (decides clear folding / upload renaming); fast-path %.
+- evicted per 15 s (was ~210 in DI Toy Box), texture decode ms, frame time worst.
+- jit: no "arena exhausted" line, no "jit blocks 0" late in the session.
+- title-stop step lines (DI quit stall), argument-encoder failures, SF audio still fine.
 
 ## Remaining tasks (priority order)
 
