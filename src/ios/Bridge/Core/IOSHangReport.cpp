@@ -47,6 +47,9 @@ namespace iosu::fsa
 	extern std::atomic<uint64> g_fsaReads;
 	extern std::atomic<uint64> g_fsaOpens;
 	extern std::atomic<uint64> g_fsaOpenFailures;
+	extern std::atomic<uint64> g_fsaReadNs;
+	extern std::atomic<uint64> g_fsaReadMaxNs;
+	extern std::atomic<uint64> g_fsaSlowReads;
 }
 
 namespace
@@ -122,7 +125,7 @@ namespace
 
 	std::mutex s_reportMutex;
 	std::map<uint32, uint64> s_lastCycles; // thread address -> totalCycles at the previous report
-	uint64 s_lastFsBytes = 0, s_lastFsReads = 0, s_lastFsOpens = 0;
+	uint64 s_lastFsBytes = 0, s_lastFsReads = 0, s_lastFsOpens = 0, s_lastFsReadNs = 0, s_lastFsSlowReads = 0;
 	uint64 s_lastAxFrames = 0, s_lastAxClamped = 0, s_lastAxSamples = 0, s_lastStreamPasses = 0, s_lastStreamStale = 0;
 	std::chrono::steady_clock::time_point s_lastReportTime{};
 	uint64 s_lastTitle = 0;
@@ -144,6 +147,9 @@ void IOSHangReport_Write(const char* reason)
 		s_lastFsBytes = iosu::fsa::g_fsaReadBytes.load();
 		s_lastFsReads = iosu::fsa::g_fsaReads.load();
 		s_lastFsOpens = iosu::fsa::g_fsaOpens.load();
+		s_lastFsReadNs = iosu::fsa::g_fsaReadNs.load();
+		s_lastFsSlowReads = iosu::fsa::g_fsaSlowReads.load();
+		iosu::fsa::g_fsaReadMaxNs.store(0);
 		s_lastAxFrames = s_lastAxClamped = s_lastAxSamples = s_lastStreamPasses = s_lastStreamStale = 0;
 	}
 	const double secs = s_lastReportTime.time_since_epoch().count() == 0 ? 0.0 : std::chrono::duration<double>(now - s_lastReportTime).count();
@@ -218,11 +224,16 @@ void IOSHangReport_Write(const char* reason)
 
 	{
 		const uint64 bytes = iosu::fsa::g_fsaReadBytes.load(), reads = iosu::fsa::g_fsaReads.load(), opens = iosu::fsa::g_fsaOpens.load();
-		cemuLog_log(LogType::Force, "  Files: {} opened ({} failed in total), {} reads, {:.1f} MB read since the last report",
-					opens - s_lastFsOpens, iosu::fsa::g_fsaOpenFailures.load(), reads - s_lastFsReads, (double)(bytes - s_lastFsBytes) / (1024.0 * 1024.0));
+		const uint64 readNs = iosu::fsa::g_fsaReadNs.load(), slowReads = iosu::fsa::g_fsaSlowReads.load();
+		const uint64 maxNs = iosu::fsa::g_fsaReadMaxNs.exchange(0);
+		cemuLog_log(LogType::Force, "  Files: {} opened ({} failed in total), {} reads, {:.1f} MB read since the last report; reading took {:.0f} ms, slowest read {:.1f} ms, {} over 20 ms",
+					opens - s_lastFsOpens, iosu::fsa::g_fsaOpenFailures.load(), reads - s_lastFsReads, (double)(bytes - s_lastFsBytes) / (1024.0 * 1024.0),
+					(double)(readNs - s_lastFsReadNs) / 1e6, (double)maxNs / 1e6, slowReads - s_lastFsSlowReads);
 		s_lastFsBytes = bytes;
 		s_lastFsReads = reads;
 		s_lastFsOpens = opens;
+		s_lastFsReadNs = readNs;
+		s_lastFsSlowReads = slowReads;
 	}
 
 	{

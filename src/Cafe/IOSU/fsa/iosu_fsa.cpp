@@ -1,5 +1,6 @@
 #include "fsa_types.h"
 #include <atomic>
+#include <chrono>
 #include "iosu_fsa.h"
 #include "Cafe/IOSU/kernel/iosu_kernel.h"
 #include "Cafe/Filesystem/fsc.h"
@@ -23,6 +24,13 @@ namespace iosu
 		std::atomic<uint64> g_fsaReads{0};
 		std::atomic<uint64> g_fsaOpens{0};
 		std::atomic<uint64> g_fsaOpenFailures{0};
+		// How long reads take on the host. Every FSA command runs on the one IOSU-FSA thread, in order, so one slow
+		// read (a large compressed block from a WUA) holds up every read queued behind it, including the small ones
+		// a sound engine streams speech and music with. The report shows the total, the slowest, and how many
+		// took longer than 20 ms (several frames of audio).
+		std::atomic<uint64> g_fsaReadNs{0};
+		std::atomic<uint64> g_fsaReadMaxNs{0};
+		std::atomic<uint64> g_fsaSlowReads{0};
 
 		IOSMsgQueueId sFSAIoMsgQueue;
 		SysAllocator<iosu::kernel::IOSMessage, 352> _m_sFSAIoMsgQueueMsgBuffer;
@@ -505,9 +513,17 @@ namespace iosu
 			if ((flags & FSA_CMD_FLAG_SET_POS) != 0)
 				fsc_setFileSeek(fscFile, filePos);
 			// todo: File permissions
+			const auto readStart = std::chrono::steady_clock::now();
 			uint32 bytesSuccessfullyRead = fsc_readFile(fscFile, destPtr, bytesToRead);
+			const uint64 readNs = (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - readStart).count();
 			g_fsaReadBytes.fetch_add(bytesSuccessfullyRead, std::memory_order_relaxed);
 			g_fsaReads.fetch_add(1, std::memory_order_relaxed);
+			g_fsaReadNs.fetch_add(readNs, std::memory_order_relaxed);
+			if (readNs > 20'000'000)
+				g_fsaSlowReads.fetch_add(1, std::memory_order_relaxed);
+			uint64 prevMax = g_fsaReadMaxNs.load(std::memory_order_relaxed);
+			while (readNs > prevMax && !g_fsaReadMaxNs.compare_exchange_weak(prevMax, readNs, std::memory_order_relaxed))
+				;
 			if (transferElementSize == 0)
 				return FSA_RESULT::OK;
 
@@ -923,6 +939,12 @@ namespace iosu
 		void FSAIoThread()
 		{
 			SetThreadName("IOSU-FSA");
+#if BOOST_OS_IOS || BOOST_OS_MACOS
+			// Every guest file read waits on this thread, and a sound engine streaming speech or music runs dry if it
+			// is late. It now shares the performance cores with the emulated CPU and GPU threads (user-interactive),
+			// so it takes the same class instead of the default one below them.
+			SetHighSpeedCores();
+#endif
 			IOSMessage msg;
 			while (true)
 			{
