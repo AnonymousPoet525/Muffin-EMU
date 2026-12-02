@@ -6,6 +6,8 @@
 #include "LatteTextureLoader.h"
 #include "Common/DeviceCapabilities.h"
 #include "astcenc.h"
+#include "LatteTextureDiskCacheASTC.h"
+#include <cstring>
 
 static inline uint8 astcFloatToUNorm8(float v)
 {
@@ -276,11 +278,70 @@ static void decodeBC5ToRGBA8Image(DecodeFn fn, LatteTextureLoaderCtx* tl, uint8*
 // the output, which is byte-identical to one pass. Images whose RGBA8 copy fits the budget are one band, as before.
 static constexpr size_t kAstcScratchBudgetBytes = 8u * 1024u * 1024u;
 
+// The BC source formats, for the converted-texture cache key (LatteTextureDiskCacheASTC.h).
+enum class ASTCSourceKind : uint32 { BC1 = 1, BC2 = 2, BC3 = 3, BC4_UNORM = 4, BC4_SNORM = 5, BC5_UNORM = 6, BC5_SNORM = 7 };
+
+static constexpr uint32 astcSourceBlockBytes(ASTCSourceKind kind)
+{
+    return (kind == ASTCSourceKind::BC1 || kind == ASTCSourceKind::BC4_UNORM || kind == ASTCSourceKind::BC4_SNORM) ? 8u : 16u;
+}
+
+// Below this size an encode costs about what a cache lookup does, so small textures are not cached.
+static constexpr size_t kAstcCacheMinTexels = 128 * 128;
+
+static inline uint64 astcHashMix(uint64 h)
+{
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDull;
+    h ^= h >> 33;
+    h *= 0xC4CEB9FE1A85EC53ull;
+    h ^= h >> 33;
+    return h;
+}
+
+// Content hash of the BC source in two independent 64-bit lanes, over the blocks in the order the decoder reads them
+// (so tiling and pitch are already resolved), plus everything else the encoding depends on.
+static LatteASTCDiskCache::Key astcSourceKey(LatteTextureLoaderCtx* tl, astcenc_profile profile, ASTCSourceKind kind)
+{
+    const uint32 blockBytes = astcSourceBlockBytes(kind);
+    uint64 h1 = 0x9E3779B97F4A7C15ull ^ (((uint64)(uint32)tl->width << 32) | (uint32)tl->height);
+    uint64 h2 = 0xC2B2AE3D27D4EB4Full ^ ((uint64)kind << 40) ^ ((uint64)profile << 32) ^ blockBytes;
+    for (sint32 y = 0; y < tl->height; y += tl->stepY)
+    {
+        for (sint32 x = 0; x < tl->width; x += tl->stepX)
+        {
+            const uint8* block = LatteTextureLoader_GetInput(tl, x, y);
+            for (uint32 i = 0; i < blockBytes; i += 8)
+            {
+                uint64 w;
+                std::memcpy(&w, block + i, 8);
+                h1 = (h1 ^ (w * 0x87C37B91114253D5ull));
+                h1 = ((h1 << 31) | (h1 >> 33)) * 0x4CF5AD432745937Full;
+                h2 = h2 + w * 0x9E3779B97F4A7C15ull;
+                h2 = ((h2 << 27) | (h2 >> 37)) * 0x1B873593ull + 0x52DCE729ull;
+            }
+        }
+    }
+    return LatteASTCDiskCache::Key{astcHashMix(h1), astcHashMix(h2 ^ h1)};
+}
+
 template<typename BandDecodeFn>
-static void decodeBandsAndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputData, astcenc_profile profile, BandDecodeFn decodeBand)
+static void decodeBandsAndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputData, astcenc_profile profile, ASTCSourceKind kind, BandDecodeFn decodeBand)
 {
     const sint32 width = tl->width;
     const sint32 height = tl->height;
+    const size_t outputSize = astcCompressedImageSize(width, height);
+
+    // converted in an earlier session (or earlier in this one): reuse the stored encoding
+    const bool useCache = (size_t)width * (size_t)height >= kAstcCacheMinTexels;
+    LatteASTCDiskCache::Key cacheKey{};
+    if (useCache)
+    {
+        cacheKey = astcSourceKey(tl, profile, kind);
+        if (LatteASTCDiskCache::Lookup(cacheKey, outputData, outputSize))
+            return;
+    }
+
     const size_t rowBytes = (size_t)width * 4u;
     size_t bandRows = std::max<size_t>(4, (kAstcScratchBudgetBytes / std::max<size_t>(rowBytes, 1)) & ~(size_t)3);
     bandRows = std::min<size_t>(bandRows, (size_t)((height + 3) & ~3));
@@ -293,23 +354,25 @@ static void decodeBandsAndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputD
         uint8* bandOutput = outputData + (size_t)(y0 / 4) * blocksX * 16u;
         if (!astcCompressRGBA8Image(rgba8.data(), width, y1 - y0, profile, bandOutput))
         {
-            std::fill(outputData, outputData + astcCompressedImageSize(width, height), 0);
-            return;
+            std::fill(outputData, outputData + outputSize, 0);
+            return; // a failed encode is never stored
         }
     }
+    if (useCache)
+        LatteASTCDiskCache::Store(cacheKey, outputData, outputSize);
 }
 
 template<astcenc_profile Profile, typename DecodeFn>
-static void decodeRGBAAndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputData, DecodeFn fn)
+static void decodeRGBAAndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputData, ASTCSourceKind kind, DecodeFn fn)
 {
-    decodeBandsAndCompressASTC(tl, outputData, Profile, [&](uint8* rgba8, sint32 y0, sint32 y1) {
+    decodeBandsAndCompressASTC(tl, outputData, Profile, kind, [&](uint8* rgba8, sint32 y0, sint32 y1) {
         decodeBCToRGBA8Image(fn, tl, rgba8, y0, y1);
     });
 }
 
 static void decodeBC4AndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputData, bool isSigned)
 {
-    decodeBandsAndCompressASTC(tl, outputData, ASTCENC_PRF_LDR, [&](uint8* rgba8, sint32 y0, sint32 y1) {
+    decodeBandsAndCompressASTC(tl, outputData, ASTCENC_PRF_LDR, isSigned ? ASTCSourceKind::BC4_SNORM : ASTCSourceKind::BC4_UNORM, [&](uint8* rgba8, sint32 y0, sint32 y1) {
         if (isSigned)
             decodeBC4ToRGBA8Image(decodeBC4Block_SNORM, tl, rgba8, true, y0, y1);
         else
@@ -319,7 +382,7 @@ static void decodeBC4AndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputDat
 
 static void decodeBC5AndCompressASTC(LatteTextureLoaderCtx* tl, uint8* outputData, bool isSigned)
 {
-    decodeBandsAndCompressASTC(tl, outputData, ASTCENC_PRF_LDR, [&](uint8* rgba8, sint32 y0, sint32 y1) {
+    decodeBandsAndCompressASTC(tl, outputData, ASTCENC_PRF_LDR, isSigned ? ASTCSourceKind::BC5_SNORM : ASTCSourceKind::BC5_UNORM, [&](uint8* rgba8, sint32 y0, sint32 y1) {
         if (isSigned)
             decodeBC5ToRGBA8Image(decodeBC5Block_SNORM, tl, rgba8, true, y0, y1);
         else
@@ -337,7 +400,7 @@ public:
 
     void decode(LatteTextureLoaderCtx* tl, uint8* outputData) override
     {
-        decodeRGBAAndCompressASTC<Profile>(tl, outputData, decodeBC1Block);
+        decodeRGBAAndCompressASTC<Profile>(tl, outputData, ASTCSourceKind::BC1, decodeBC1Block);
     }
 
     void decodePixelToRGBA(uint8* blockData, uint8* out, uint8 ox, uint8 oy) override
@@ -364,7 +427,7 @@ public:
 
     void decode(LatteTextureLoaderCtx* tl, uint8* outputData) override
     {
-        decodeRGBAAndCompressASTC<Profile>(tl, outputData, decodeBC2Block_UNORM);
+        decodeRGBAAndCompressASTC<Profile>(tl, outputData, ASTCSourceKind::BC2, decodeBC2Block_UNORM);
     }
 
     void decodePixelToRGBA(uint8* blockData, uint8* out, uint8 ox, uint8 oy) override
@@ -397,7 +460,7 @@ public:
 
     void decode(LatteTextureLoaderCtx* tl, uint8* outputData) override
     {
-        decodeRGBAAndCompressASTC<Profile>(tl, outputData, decodeBC3Block_UNORM);
+        decodeRGBAAndCompressASTC<Profile>(tl, outputData, ASTCSourceKind::BC3, decodeBC3Block_UNORM);
     }
 
     void decodePixelToRGBA(uint8* blockData, uint8* out, uint8 ox, uint8 oy) override

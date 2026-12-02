@@ -70,6 +70,8 @@ public:
 	bool GetFile(const FileName&& name, std::vector<uint8>& dataOut);
 	bool GetFileByIndex(sint32 index, uint64* name1, uint64* name2, std::vector<uint8>& dataOut);
 	bool HasFile(const FileName&& name);
+	// Calls fn with the name of every stored entry, without reading any data (to build an index in memory).
+	void ForEachName(const std::function<void(uint64 name1, uint64 name2)>& fn);
 
 	// Moves entries to new names in one batch. Each entry's data is read, passed through patch (if set) and written under
 	// the new name; every new entry is read back and compared, the file is flushed once, and only then are the old

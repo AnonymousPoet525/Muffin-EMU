@@ -895,6 +895,22 @@ bool FileCache::HasFile(const FileName&& name)
 	return false;
 }
 
+void FileCache::ForEachName(const std::function<void(uint64 name1, uint64 name2)>& fn)
+{
+	std::unique_lock lock(this->mutex);
+	if (!this->fileTableEntries)
+		return;
+	for (sint32 i = 0; i < this->fileTableEntryCount; i++)
+	{
+		const FileTableEntry& entry = this->fileTableEntries[i];
+		if (entry.name1 == FILECACHE_FILETABLE_FREE_NAME && entry.name2 == FILECACHE_FILETABLE_FREE_NAME)
+			continue;
+		if (entry.name1 == FILECACHE_FILETABLE_NAME1 && entry.name2 == FILECACHE_FILETABLE_NAME2)
+			continue;
+		fn(entry.name1, entry.name2);
+	}
+}
+
 sint32 FileCache::GetMaximumFileIndex()
 {
 	return this->fileTableEntryCount;

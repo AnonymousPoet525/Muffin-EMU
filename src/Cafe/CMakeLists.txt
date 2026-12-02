@@ -139,6 +139,8 @@ add_library(CemuCafe
   HW/Latte/Core/LatteTextureLoader.cpp
   HW/Latte/Core/LatteTextureLoader.h
   HW/Latte/Core/LatteTextureLoaderASTC.h
+  HW/Latte/Core/LatteTextureDiskCacheASTC.cpp
+  HW/Latte/Core/LatteTextureDiskCacheASTC.h
   HW/Latte/Core/LatteTextureReadback.cpp
   HW/Latte/Core/LatteTextureReadbackInfo.h
   HW/Latte/Core/LatteTextureView.cpp
