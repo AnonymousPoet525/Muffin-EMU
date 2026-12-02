@@ -17,6 +17,12 @@
 #include "input/InputManager.h"
 #include "Cafe/OS/libs/swkbd/swkbd.h"
 
+#include <atomic>
+#include <initializer_list>
+
+// once-per-key logging, implemented in LatteTexture.cpp
+bool LatteTexture_ShouldLogOnce(uint32 category, std::initializer_list<uint32> key, uint64& occurrences, uint32& distinctKeys);
+
 uint32 prevScissorX = 0;
 uint32 prevScissorY = 0;
 uint32 prevScissorWidth = 0;
@@ -497,6 +503,16 @@ bool LatteMRT::UpdateCurrentFBO()
 		else if (rtEffectiveSize->width != effectiveWidth && rtEffectiveSize->height != effectiveHeight)
 		{
 			cemuLog_logDebug(LogType::Force, "Color buffer size mismatch ({}x{}). Effective size: {}x{} Real size: {}x{} Mismatching texture: {:08x} {}x{} fmt {:04x}", rtEffectiveSize->width, rtEffectiveSize->height, effectiveWidth, effectiveHeight, colorAttachmentView->baseTexture->width, colorAttachmentView->baseTexture->height, colorAttachmentView->baseTexture->physAddress, colorAttachmentView->baseTexture->width, colorAttachmentView->baseTexture->height, (uint32)colorAttachmentView->baseTexture->format);
+			LatteTexture* mismatchTexture = colorAttachmentView->baseTexture;
+			uint64 occurrences;
+			uint32 distinctKeys;
+			if (LatteTexture_ShouldLogOnce(4, { (uint32)i, (uint32)rtEffectiveSize->width, (uint32)rtEffectiveSize->height, (uint32)effectiveWidth, (uint32)effectiveHeight,
+				(uint32)mismatchTexture->width, (uint32)mismatchTexture->height, (uint32)mismatchTexture->format, mismatchTexture->overwriteInfo.hasResolutionOverwrite ? 1u : 0u }, occurrences, distinctKeys))
+			{
+				cemuLog_log(LogType::Force, "Rescale refusal (color buffer size mismatch) #{} ({} total): attachment {} effective {}x{} but render target effective size is {}x{}; texture {}x{} fmt {:04x} tile {} rule {}", distinctKeys, occurrences,
+					i, effectiveWidth, effectiveHeight, rtEffectiveSize->width, rtEffectiveSize->height, mismatchTexture->width, mismatchTexture->height, (uint32)mismatchTexture->format, (uint32)mismatchTexture->tileMode,
+					mismatchTexture->overwriteInfo.hasResolutionOverwrite ? 1 : 0);
+			}
 		}
 		// currently the first color attachment defines the size of the current render target
 		if (rtRealSize->width == 0 && rtRealSize->height == 0)
@@ -597,6 +613,16 @@ bool LatteMRT::UpdateCurrentFBO()
 					{
 						cemuLog_logDebug(LogType::Force, "Depth buffer size too small. Effective size: {}x{} Real size: {}x{} Mismatching texture: {:08x} {}x{} fmt {:04x}", effectiveWidth, effectiveHeight, depthBufferView->baseTexture->width, depthBufferView->baseTexture->height, depthBufferView->baseTexture->physAddress, depthBufferView->baseTexture->width, depthBufferView->baseTexture->height, (uint32)depthBufferView->baseTexture->format);
 						_depthBufferSizeWarningCount++;
+					}
+					LatteTexture* depthTexture = depthBufferView->baseTexture;
+					uint64 occurrences;
+					uint32 distinctKeys;
+					if (LatteTexture_ShouldLogOnce(5, { (uint32)rtEffectiveSize->width, (uint32)rtEffectiveSize->height, (uint32)effectiveWidth, (uint32)effectiveHeight,
+						(uint32)depthTexture->width, (uint32)depthTexture->height, (uint32)depthTexture->format, depthTexture->overwriteInfo.hasResolutionOverwrite ? 1u : 0u }, occurrences, distinctKeys))
+					{
+						cemuLog_log(LogType::Force, "Rescale refusal (depth buffer smaller than color buffers) #{} ({} total): depth effective {}x{} but render target effective size is {}x{}; texture {}x{} fmt {:04x} tile {} rule {}", distinctKeys, occurrences,
+							effectiveWidth, effectiveHeight, rtEffectiveSize->width, rtEffectiveSize->height, depthTexture->width, depthTexture->height, (uint32)depthTexture->format, (uint32)depthTexture->tileMode,
+							depthTexture->overwriteInfo.hasResolutionOverwrite ? 1 : 0);
 					}
 				}
 				LatteTC_MarkTextureStillInUse(depthBufferView->baseTexture);
@@ -878,6 +904,22 @@ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPa
 	textureView->baseTexture->GetEffectiveSize(effectiveWidth, effectiveHeight, 0);
 	_currentOutputImageWidth = effectiveWidth;
 	_currentOutputImageHeight = effectiveHeight;
+
+	// log the scan-out surface whenever its size or format changes, separately for TV and gamepad
+	{
+		static std::atomic<uint64> s_lastScanOutKey[2]{};
+		LatteTexture* scanOutTexture = textureView->baseTexture;
+		uint64 scanOutKey = 0xcbf29ce484222325ull;
+		for (uint32 v : { (uint32)scanOutTexture->width, (uint32)scanOutTexture->height, (uint32)effectiveWidth, (uint32)effectiveHeight, (uint32)scanOutTexture->format, (uint32)scanOutTexture->tileMode })
+			scanOutKey = (scanOutKey ^ v) * 0x100000001b3ull;
+		std::atomic<uint64>& lastScanOutKey = s_lastScanOutKey[isPadView ? 1 : 0];
+		if (lastScanOutKey.load(std::memory_order_relaxed) != scanOutKey && lastScanOutKey.exchange(scanOutKey, std::memory_order_relaxed) != scanOutKey)
+		{
+			cemuLog_log(LogType::Force, "Scan-out ({}): {}x{} effective {}x{} fmt {:04x} tile {} rule {}", isPadView ? "gamepad" : "TV",
+				scanOutTexture->width, scanOutTexture->height, effectiveWidth, effectiveHeight, (uint32)scanOutTexture->format, (uint32)scanOutTexture->tileMode,
+				scanOutTexture->overwriteInfo.hasResolutionOverwrite ? 1 : 0);
+		}
+	}
 
 	sint32 imageX, imageY;
 	sint32 imageWidth, imageHeight;

@@ -4,7 +4,12 @@
 #include "Cafe/HW/Latte/Core/LatteTexture.h"
 #include "Cafe/HW/Latte/Core/LatteWaitInfo.h"
 
+#include <initializer_list>
+
 #define LOG_READBACK_TIME
+
+// once-per-key logging, implemented in LatteTexture.cpp
+bool LatteTexture_ShouldLogOnce(uint32 category, std::initializer_list<uint32> key, uint64& occurrences, uint32& distinctKeys);
 
 struct LatteTextureReadbackQueueEntry
 {
@@ -79,7 +84,12 @@ void LatteTextureReadback_Initate(LatteTextureView* textureView)
 	// currently we don't support readback for resized textures
 	if (textureView->baseTexture->overwriteInfo.hasResolutionOverwrite)
 	{
-		cemuLog_log(LogType::Force, "Texture readback is not supported for textures with modified resolution. Texture: {:08x} {}x{}", textureView->baseTexture->physAddress, textureView->baseTexture->width, textureView->baseTexture->height);
+		// this runs for every draw that writes the texture, so log once per texture address (and size/format) only
+		LatteTexture* baseTexture = textureView->baseTexture;
+		uint64 occurrences;
+		uint32 distinctKeys;
+		if (LatteTexture_ShouldLogOnce(7, { (uint32)baseTexture->physAddress, (uint32)baseTexture->width, (uint32)baseTexture->height, (uint32)baseTexture->format }, occurrences, distinctKeys))
+			cemuLog_log(LogType::Force, "Texture readback is not supported for textures with modified resolution. Texture: {:08x} {}x{} fmt {:04x} (rescale refusal #{}, {} total)", baseTexture->physAddress, baseTexture->width, baseTexture->height, (uint32)baseTexture->format, distinctKeys, occurrences);
 		return;
 	}
 	// check if texture isn't already queued for transfer

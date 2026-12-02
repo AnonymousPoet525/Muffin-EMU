@@ -6,6 +6,12 @@
 
 #include "Cafe/HW/Latte/Renderer/Renderer.h"
 
+#include <initializer_list>
+
+// once-per-key logging and the texture inventory, implemented in LatteTexture.cpp
+bool LatteTexture_ShouldLogOnce(uint32 category, std::initializer_list<uint32> key, uint64& occurrences, uint32& distinctKeys);
+void LatteTexture_LogInventory(const LatteTexture* texture, const char* origin);
+
 /* Surface copies are tricky to handle because we simulate unified memory on top of two separate memory systems: RAM and VRAM
  * Cemu may only have texture data in either RAM or VRAM, or both. And doing transfers to or from CPU can quickly become prohibitively expensive
  * So we need to make best guesses on where the data needs to come from and where it needs to go
@@ -97,6 +103,7 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 		}
 		destinationView = LatteTexture_CreateMapping(dst.physDataAddr, MPTR_NULL, dstSurfaceWidth, dstSurfaceHeight, dst.sliceIndex + 1, dst.pitch, Latte::MakeHWTileMode(dst.tilemode), dst.swizzle, 0, 1, dst.sliceIndex, 1, dst.surfaceFormat, dst.dim, Latte::IsMSAA(dst.dim) ? Latte::E_DIM::DIM_2D_MSAA : Latte::E_DIM::DIM_2D, false);
 		destinationTexture = destinationView->baseTexture;
+		LatteTexture_LogInventory(destinationTexture, "copy destination");
 	}
 	// copy texture
 	if (sourceTexture && destinationTexture)
@@ -124,6 +131,19 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 		else
 		{
 			debug_printf("gx2CP_itHLECopySurface(): Copy texture with non-matching effective size\n");
+			sint32 srcEffectiveWidth, srcEffectiveHeight;
+			sourceTexture->GetEffectiveSize(srcEffectiveWidth, srcEffectiveHeight, 0);
+			sint32 dstEffectiveWidth, dstEffectiveHeight;
+			destinationTexture->GetEffectiveSize(dstEffectiveWidth, dstEffectiveHeight, 0);
+			uint64 occurrences;
+			uint32 distinctKeys;
+			if (LatteTexture_ShouldLogOnce(3, { (uint32)sourceTexture->width, (uint32)sourceTexture->height, (uint32)sourceTexture->format, (uint32)srcEffectiveWidth, (uint32)srcEffectiveHeight,
+				(uint32)destinationTexture->width, (uint32)destinationTexture->height, (uint32)destinationTexture->format, (uint32)dstEffectiveWidth, (uint32)dstEffectiveHeight }, occurrences, distinctKeys))
+			{
+				cemuLog_log(LogType::Force, "Rescale refusal (surface copy, scale ratio mismatch) #{} ({} total): src {}x{} effective {}x{} fmt {:04x} tile {} -> dst {}x{} effective {}x{} fmt {:04x} tile {}", distinctKeys, occurrences,
+					sourceTexture->width, sourceTexture->height, srcEffectiveWidth, srcEffectiveHeight, (uint32)sourceTexture->format, (uint32)sourceTexture->tileMode,
+					destinationTexture->width, destinationTexture->height, dstEffectiveWidth, dstEffectiveHeight, (uint32)destinationTexture->format, (uint32)destinationTexture->tileMode);
+			}
 		}
 		LatteTC_ResetTextureChangeTracker(destinationTexture);
 		// flag texture as updated

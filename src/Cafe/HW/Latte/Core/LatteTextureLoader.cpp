@@ -4,11 +4,15 @@
 #include "Cafe/CafeSystem.h"
 #include "Cafe/HW/Latte/Core/PerfTelemetry.h"
 #include <algorithm>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <string>
 #include <tuple>
 #include <vector>
+
+// once-per-key logging, implemented in LatteTexture.cpp
+bool LatteTexture_ShouldLogOnce(uint32 category, std::initializer_list<uint32> key, uint64& occurrences, uint32& distinctKeys);
 
 //#define BENCHMARK_TEXTURE_DECODING		// if defined, time it takes to decode textures will be measured and logged to log.txt
 
@@ -640,6 +644,18 @@ void LatteTextureLoader_loadTextureDataIntoSlice(LatteTexture* hostTexture, sint
 	if (hostTexture->overwriteInfo.hasResolutionOverwrite || hostTexture->overwriteInfo.hasFormatOverwrite)
 	{
 		// todo - ideally, we should scale/convert the data to the new format and resolution
+		if (hostTexture->overwriteInfo.hasResolutionOverwrite)
+		{
+			uint64 occurrences;
+			uint32 distinctKeys;
+			if (LatteTexture_ShouldLogOnce(6, { (uint32)hostTexture->width, (uint32)hostTexture->height, (uint32)hostTexture->depth, (uint32)hostTexture->format, (uint32)hostTexture->tileMode,
+				(uint32)hostTexture->overwriteInfo.width, (uint32)hostTexture->overwriteInfo.height, (uint32)hostTexture->overwriteInfo.depth }, occurrences, distinctKeys))
+			{
+				cemuLog_log(LogType::Force, "Rescale refusal (texture data from RAM is cleared, not loaded) #{} ({} total): {}x{}x{} fmt {:04x} tile {} -> rule resolution {}x{}x{}", distinctKeys, occurrences,
+					hostTexture->width, hostTexture->height, hostTexture->depth, (uint32)hostTexture->format, (uint32)hostTexture->tileMode,
+					hostTexture->overwriteInfo.width, hostTexture->overwriteInfo.height, hostTexture->overwriteInfo.depth);
+			}
+		}
 		g_renderer->texture_clearSlice(hostTexture, sliceIndex, mipIndex);
 	}
 	else

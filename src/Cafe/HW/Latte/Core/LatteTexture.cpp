@@ -10,8 +10,83 @@
 #include "config/CemuConfig.h"
 
 #include <algorithm>
+#include <array>
 #include <boost/container/small_vector.hpp>
 #include <cmath>
+#include <initializer_list>
+#include <mutex>
+#include <set>
+
+// Once-per-key logging for the render target inventory and for places that refuse to copy or load data because of a
+// graphic pack resolution rule. These are what a resolution pack has to be written against, and the refusals are the
+// places where such a pack loses data. Shared with LatteTextureReadback.cpp, LatteRenderTarget.cpp, LatteSurfaceCopy.cpp
+// and LatteTextureLoader.cpp, which declare the function themselves. Categories:
+//  0 inventory (LatteTexture.cpp, LatteSurfaceCopy.cpp)
+//  1 CopySlice scale ratio mismatch (LatteTexture.cpp)
+//  2 copyData scale ratio mismatch (LatteTexture.cpp)
+//  3 surface copy scale ratio mismatch (LatteSurfaceCopy.cpp)
+//  4 color buffer size mismatch (LatteRenderTarget.cpp)
+//  5 depth buffer too small (LatteRenderTarget.cpp)
+//  6 texture data not loaded because of a resolution rule (LatteTextureLoader.cpp)
+//  7 readback refused because of a resolution rule (LatteTextureReadback.cpp)
+// Returns true the first time a (category, key) pair is seen. At most 512 keys are remembered per category; once a
+// category is full nothing more is logged for it. occurrences receives how often the category was reported in total
+// (repeats included), distinctKeys how many keys of the category have been logged so far.
+bool LatteTexture_ShouldLogOnce(uint32 category, std::initializer_list<uint32> key, uint64& occurrences, uint32& distinctKeys)
+{
+	constexpr uint32 kCategoryCount = 16;
+	constexpr size_t kKeyLength = 12;
+	constexpr size_t kMaxKeysPerCategory = 512;
+	static std::mutex s_mutex;
+	static std::set<std::array<uint32, kKeyLength + 1>> s_seenKeys;
+	static std::array<uint64, kCategoryCount> s_occurrences{};
+	static std::array<uint32, kCategoryCount> s_distinctKeys{};
+	cemu_assert_debug(category < kCategoryCount);
+	cemu_assert_debug(key.size() <= kKeyLength);
+	if (category >= kCategoryCount)
+		return false;
+	std::array<uint32, kKeyLength + 1> fullKey{};
+	fullKey[0] = category;
+	size_t keyIndex = 1;
+	for (uint32 v : key)
+	{
+		if (keyIndex > kKeyLength)
+			break;
+		fullKey[keyIndex++] = v;
+	}
+	std::lock_guard _l(s_mutex);
+	s_occurrences[category]++;
+	occurrences = s_occurrences[category];
+	distinctKeys = s_distinctKeys[category];
+	if (s_distinctKeys[category] >= kMaxKeysPerCategory)
+		return false;
+	if (!s_seenKeys.emplace(fullKey).second)
+		return false;
+	s_distinctKeys[category]++;
+	distinctKeys = s_distinctKeys[category];
+	return true;
+}
+
+// log a texture's size, format and resolution rule once per distinct combination (category 0 above)
+void LatteTexture_LogInventory(const LatteTexture* texture, const char* origin)
+{
+	const bool hasOverwrite = texture->overwriteInfo.hasResolutionOverwrite;
+	const sint32 overwriteWidth = hasOverwrite ? texture->overwriteInfo.width : 0;
+	const sint32 overwriteHeight = hasOverwrite ? texture->overwriteInfo.height : 0;
+	const sint32 overwriteDepth = hasOverwrite ? texture->overwriteInfo.depth : 0;
+	uint64 occurrences;
+	uint32 distinctKeys;
+	if (!LatteTexture_ShouldLogOnce(0, { (uint32)texture->width, (uint32)texture->height, (uint32)texture->depth, (uint32)texture->format, (uint32)texture->tileMode,
+		texture->isDepth ? 1u : 0u, hasOverwrite ? 1u : 0u, (uint32)overwriteWidth, (uint32)overwriteHeight, (uint32)overwriteDepth }, occurrences, distinctKeys))
+		return;
+	if (hasOverwrite)
+		cemuLog_log(LogType::Force, "Texture inventory #{}: {} {}x{}x{} fmt {:04x} tile {} depth {} rt {} -> rule resolution {}x{}x{}", distinctKeys, origin,
+			texture->width, texture->height, texture->depth, (uint32)texture->format, (uint32)texture->tileMode, texture->isDepth ? 1 : 0, texture->isRenderTarget ? 1 : 0,
+			overwriteWidth, overwriteHeight, overwriteDepth);
+	else
+		cemuLog_log(LogType::Force, "Texture inventory #{}: {} {}x{}x{} fmt {:04x} tile {} depth {} rt {} (no resolution rule)", distinctKeys, origin,
+			texture->width, texture->height, texture->depth, (uint32)texture->format, (uint32)texture->tileMode, texture->isDepth ? 1 : 0, texture->isRenderTarget ? 1 : 0);
+}
 
 struct TexMemOccupancyEntry
 {
@@ -331,6 +406,16 @@ void LatteTexture_copyData(LatteTexture* srcTexture, LatteTexture* dstTexture, s
 		cemuLog_logDebug(LogType::Force, "texture_copyData(): Effective size mismatch (due to texture rule)");
 		cemuLog_logDebug(LogType::Force, "Destination: origResolution {:04}x{:04} effectiveResolution {:04}x{:04} fmt {:04x} mipIndex {}", srcTexture->width, srcTexture->height, effectiveWidth_dst, effectiveHeight_dst, (uint32)dstTexture->format, 0);
 		cemuLog_logDebug(LogType::Force, "Source:      origResolution {:04}x{:04} effectiveResolution {:04}x{:04} fmt {:04x} mipIndex {}", srcTexture->width, srcTexture->height, effectiveWidth_src, effectiveHeight_src, (uint32)srcTexture->format, 0);
+		uint64 occurrences;
+		uint32 distinctKeys;
+		if (LatteTexture_ShouldLogOnce(2, { (uint32)srcTexture->width, (uint32)srcTexture->height, (uint32)srcTexture->format, (uint32)effectiveWidth_dst, (uint32)effectiveHeight_dst,
+			(uint32)dstTexture->width, (uint32)dstTexture->height, (uint32)dstTexture->format, (uint32)effectiveWidth_src, (uint32)effectiveHeight_src }, occurrences, distinctKeys))
+		{
+			// note: the *_dst/*_src locals above are named the wrong way round; effectiveWidth_dst holds the source's effective size
+			cemuLog_log(LogType::Force, "Rescale refusal (texture copyData, scale ratio mismatch) #{} ({} total): src {}x{} effective {}x{} fmt {:04x} -> dst {}x{} effective {}x{} fmt {:04x}", distinctKeys, occurrences,
+				srcTexture->width, srcTexture->height, effectiveWidth_dst, effectiveHeight_dst, (uint32)srcTexture->format,
+				dstTexture->width, dstTexture->height, effectiveWidth_src, effectiveHeight_src, (uint32)dstTexture->format);
+		}
 		return;
 	}
 	for (sint32 mipIndex = 0; mipIndex < mipCount; mipIndex++)
@@ -405,6 +490,15 @@ void LatteTexture_CopySlice(LatteTexture* srcTexture, sint32 srcSlice, sint32 sr
 			float ratioHeight_dst = (float)effectiveHeight_dst / (float)dstTexture->height;
 			cemuLog_log(LogType::Force, "Source:      {:08x} origResolution {:4}/{:4} effectiveResolution {:4}/{:4} fmt {:04x} mipIndex {} ratioW/H: {:.4}/{:.4}", srcTexture->physAddress, srcTexture->width, srcTexture->height, effectiveWidth_src, effectiveHeight_src, (uint32)srcTexture->format, srcMip, ratioWidth_src, ratioHeight_src);
 			cemuLog_log(LogType::Force, "Destination: {:08x} origResolution {:4}/{:4} effectiveResolution {:4}/{:4} fmt {:04x} mipIndex {} ratioW/H: {:.4}/{:.4}", dstTexture->physAddress, dstTexture->width, dstTexture->height, effectiveWidth_dst, effectiveHeight_dst, (uint32)dstTexture->format, dstMip, ratioWidth_dst, ratioHeight_dst);
+		}
+		uint64 occurrences;
+		uint32 distinctKeys;
+		if (LatteTexture_ShouldLogOnce(1, { (uint32)srcTexture->width, (uint32)srcTexture->height, (uint32)srcTexture->format, (uint32)effectiveWidth_src, (uint32)effectiveHeight_src,
+			(uint32)dstTexture->width, (uint32)dstTexture->height, (uint32)dstTexture->format, (uint32)effectiveWidth_dst, (uint32)effectiveHeight_dst }, occurrences, distinctKeys))
+		{
+			cemuLog_log(LogType::Force, "Rescale refusal (texture slice copy, scale ratio mismatch) #{} ({} total): src {}x{} effective {}x{} fmt {:04x} tile {} -> dst {}x{} effective {}x{} fmt {:04x} tile {}", distinctKeys, occurrences,
+				srcTexture->width, srcTexture->height, effectiveWidth_src, effectiveHeight_src, (uint32)srcTexture->format, (uint32)srcTexture->tileMode,
+				dstTexture->width, dstTexture->height, effectiveWidth_dst, effectiveHeight_dst, (uint32)dstTexture->format, (uint32)dstTexture->tileMode);
 		}
 		//cemuLog_logDebug(LogType::Force, "If these textures are not meant to share data you can ignore this");
 		return;
@@ -1355,6 +1449,11 @@ LatteTexture::LatteTexture(Latte::E_DIM dim, MPTR physAddress, MPTR physMipAddre
 			}
 		}
 	}
+
+	// inventory for writing resolution packs: every rescaled texture, render target and depth buffer (once per distinct key).
+	// Copy destinations are added by LatteSurfaceCopy.cpp
+	if (this->overwriteInfo.hasResolutionOverwrite || isRenderTarget || isDepth)
+		LatteTexture_LogInventory(this, this->overwriteInfo.hasResolutionOverwrite ? "rescaled" : (isDepth ? "depth" : "render target"));
 
 	// determine if this texture should ever be mirrored to CPU RAM
 	if (this->tileMode == Latte::E_HWTILEMODE::TM_LINEAR_ALIGNED)
