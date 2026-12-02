@@ -71,12 +71,13 @@ static void PPCCore_executeWithJIT(PPCInterpreter_t* hCPU)
 
 static void PPCCore_executeWithJITThread(PPCInterpreter_t* hCPU)
 {
-    PPCRecompiler_attemptEnterWithoutRecompile(hCPU, hCPU->instructionPointer);
-    while ((--hCPU->remainingCycles) >= 0)
+    // Compiled code where there is some; otherwise one interpreted block at a time (PPCInterpreterSlim_executeBlockForJIT),
+    // which accounts its own cycles and still hands calls and bctr targets to the recompiler.
+    while (hCPU->remainingCycles > 0)
     {
         PPCRecompiler_attemptEnterWithoutRecompile(hCPU, hCPU->instructionPointer);
-        if (hCPU->remainingCycles >= 0)
-            PPCInterpreterSlim_executeInstruction(hCPU);
+        if (hCPU->remainingCycles > 0)
+            PPCInterpreterSlim_executeBlockForJIT(hCPU);
     }
 }
 

@@ -155,6 +155,7 @@ PPCInterpreter_t* PPCInterpreter_getCurrentInstance();
 void PPCInterpreter_setCurrentInstance(PPCInterpreter_t* hCPU);
 
 uint64 PPCInterpreter_getMainCoreCycleCounter();
+uint64 PPCInterpreter_GetMFTB(); // guest timebase: core cycles / 20
 
 FORCE_INLINE void PPCInterpreter_nextInstruction(PPCInterpreter_t* cpuInterpreter)
 {
@@ -168,6 +169,7 @@ extern void (*attemptEnterThread)(PPCInterpreter_t*);
 
 void PPCInterpreterSlim_executeInstruction(PPCInterpreter_t* hCPU);
 void PPCInterpreterSlim_executeTimeslice(PPCInterpreter_t* hCPU);
+void PPCInterpreterSlim_executeBlockForJIT(PPCInterpreter_t* hCPU);
 void PPCInterpreterFull_executeInstruction(PPCInterpreter_t* hCPU);
 
 // misc

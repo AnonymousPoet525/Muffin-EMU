@@ -113,6 +113,11 @@ void LatteQuery_UpdateFinishedQueries()
 void LatteQuery_UpdateFinishedQueriesForceFinishAll()
 {
 	cemu_assert_debug(_currentlyActiveRendererQuery == nullptr);
+	// Nothing to wait for: no renderer query in flight and no GX2 query waiting on one. GX2DrawDone with full sync calls this
+	// every time, and the flush below commits the command buffer and waits for the GPU, which stalled the GPU thread on every
+	// GX2DrawDone in games that use no occlusion queries at all.
+	if (list_queriesInFlight.empty() && list_activeGX2Queries2.empty())
+		return;
 	LatteWait::Scope waitScope("waiting for occlusion query results (sync)");
 	g_renderer->occlusionQuery_flush(); // guarantees that all query commands have been submitted and finished processing
 	// This used to spin until every query was in the finished state. A query that is still open (a

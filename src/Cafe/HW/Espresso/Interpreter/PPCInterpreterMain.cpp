@@ -43,6 +43,14 @@ uint64 PPCInterpreter_getMainCoreCycleCounter()
 	return PPCTimer_getFromRDTSC();
 }
 
+// The guest timebase (mftb): one tick per 20 core cycles, the 62.15 MHz rate OSGetSystemTime also uses. Port of upstream Cemu
+// d361d6e: the interpreter returned raw core cycles here, 20x the rate the recompiler and coreinit report, so the same
+// guest code saw a different clock depending on whether it was interpreted or compiled.
+uint64 PPCInterpreter_GetMFTB()
+{
+	return PPCInterpreter_getMainCoreCycleCounter() / 20ULL;
+}
+
 void PPCInterpreter_jumpToInstruction(PPCInterpreter_t* cpuInterpreter, uint32 newIP)
 {
 	cpuInterpreter->instructionPointer = (uint32)newIP;

@@ -8,6 +8,7 @@
 #include "PPCInterpreterHelper.h"
 #include "Cafe/HW/Espresso/Debugger/Debugger.h"
 #include "Cafe/HW/Espresso/Debugger/GDBStub.h"
+void PPCRecompiler_attemptEnter(struct PPCInterpreter_t* hCPU, uint32 enterAddress); // PPCRecompiler.cpp: queue for compilation or run compiled code
 
 class PPCItpCafeOSUsermode
 {
@@ -96,7 +97,7 @@ public:
     
     inline static uint64 getTB(PPCInterpreter_t* hCPU)
     {
-        return PPCInterpreter_getMainCoreCycleCounter();
+        return PPCInterpreter_GetMFTB();
     }
 };
 
@@ -1610,6 +1611,74 @@ public:
         }
     }
 
+#if PPC_INTERPRETER_BLOCK_CACHE
+    // One cached block, for the recompiler's guest-thread loop (PPCCore_executeWithJITThread). Code the recompiler has
+    // not compiled yet used to run one instruction per call there: a full decode plus two out-of-line calls (the JIT
+    // check and the interpreter step) for every guest instruction, which is what made entering a new area CPU-bound
+    // while thousands of blocks waited in the compile queue. Here a decoded block runs straight through.
+    // The same handlers run in the same order. Branches the one-instruction interpreter hands to the recompiler still
+    // do: a call (bl, PPCInterpreter_BX with LK) and a taken bctr (PPCInterpreter_BCCTR) call PPCRecompiler_attemptEnter
+    // on their target, which queues it for compilation or runs its compiled code, exactly as before. Compiled code that
+    // starts in the middle of a block is entered at the next block boundary instead, at most one block later.
+    static void executeBlockCachedJIT(PPCInterpreter_t* hCPU)
+    {
+        PPCBlockCache* cache = &PPCBlockCache_getForCurrentThread();
+        const uint32 gen = s_blockCacheGeneration.load(std::memory_order_acquire);
+        if (gen != cache->m_generation) [[unlikely]]
+        {
+            cache->clear("code invalidated");
+            cache->m_generation = gen;
+        }
+
+        const uint32 ip = (uint32)hCPU->instructionPointer;
+        PPCBlockRef* block = cache->lookup(ip);
+        if (!block) [[unlikely]]
+            block = decodeBlock(hCPU, *cache, ip);
+
+        const uint32 count = block->count;
+        const PPCBlockTerm term = block->term;
+        const uint32 straight = (term == PPCBlockTerm::None) ? count : count - 1;
+
+        hCPU->remainingCycles -= (sint32)count;
+
+        const PPCBlockEntry* e = cache->m_entries.data() + block->firstEntry;
+        const PPCBlockEntry* const end = e + straight;
+        for (; e != end; ++e)
+            e->fn(hCPU, e->opcode);
+
+        switch (term)
+        {
+        case PPCBlockTerm::None:
+            break;
+        case PPCBlockTerm::BX:
+        {
+            const bool link = (e->opcode & PPC_OPC_LK) != 0;
+            blockTermBX(hCPU, e->opcode);
+            if (link)
+                PPCRecompiler_attemptEnter(hCPU, (uint32)hCPU->instructionPointer);
+            break;
+        }
+        case PPCBlockTerm::BCX:
+            blockTermBCX(hCPU, e->opcode);
+            break;
+        case PPCBlockTerm::BCLRX:
+            blockTermBCLRX(hCPU, e->opcode);
+            break;
+        case PPCBlockTerm::BCCTR:
+        {
+            const uint32 fallThrough = (uint32)hCPU->instructionPointer + 4;
+            blockTermBCCTR(hCPU, e->opcode);
+            if ((uint32)hCPU->instructionPointer != fallThrough)
+                PPCRecompiler_attemptEnter(hCPU, (uint32)hCPU->instructionPointer); // taken
+            break;
+        }
+        case PPCBlockTerm::Generic:
+            e->fn(hCPU, e->opcode);
+            break;
+        }
+    }
+#endif
+
 };
 
 #undef PPC_PRIMARY_CASE
@@ -1622,6 +1691,18 @@ void PPCInterpreterSlim_executeTimeslice(PPCInterpreter_t* hCPU)
     PPCInterpreterContainer<PPCItpCafeOSUsermode>::executeTimesliceCached(hCPU);
 #else
     PPCInterpreterContainer<PPCItpCafeOSUsermode>::executeInstruction<true>(hCPU);
+#endif
+}
+
+// One block of not-yet-compiled code for the recompiler loop (see executeBlockCachedJIT). Without the block cache it is one
+// instruction, as before.
+void PPCInterpreterSlim_executeBlockForJIT(PPCInterpreter_t* hCPU)
+{
+#if PPC_INTERPRETER_BLOCK_CACHE
+    PPCInterpreterContainer<PPCItpCafeOSUsermode>::executeBlockCachedJIT(hCPU);
+#else
+    PPCInterpreterContainer<PPCItpCafeOSUsermode>::executeInstruction(hCPU);
+    hCPU->remainingCycles--;
 #endif
 }
 
