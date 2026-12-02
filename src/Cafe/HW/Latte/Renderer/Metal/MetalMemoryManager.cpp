@@ -51,7 +51,7 @@ MetalMemoryManager::~MetalMemoryManager()
     }
 }
 
-MetalSynchronizedHeapAllocator::AllocatorReservation* MetalMemoryManager::GetCachedSnapshot(uint32 slot, const void* data, uint32 size, uint32 firstByte)
+MetalSynchronizedHeapAllocator::AllocatorReservation* MetalMemoryManager::GetCachedSnapshot(uint32 slot, const void* data, uint32 size, uint32 firstByte, uint32 paddedSize)
 {
     cemu_assert_debug(slot < SnapshotCount && firstByte <= size);
     // Make sure a command buffer exists before the allocation is made, so the reservation
@@ -60,11 +60,16 @@ MetalSynchronizedHeapAllocator::AllocatorReservation* MetalMemoryManager::GetCac
     auto& snapshot = m_snapshots[slot];
     const auto* source = static_cast<const uint8*>(data);
     const uint32 copySize = size - firstByte;
+    // paddedSize > size: the binding must be paddedSize bytes long with zeros after the guest data (a uniform block a
+    // shader declares longer than the game binds). Such a snapshot is only reused if its guest data ends exactly at
+    // size, so the bytes from size up to paddedSize are known to be the zeros written below, never older guest data.
+    const bool padded = paddedSize > size;
     // A content comparison, not a dirty flag: the guest can write the same bytes back, and
     // an emulator has no reliable notification for "this range did not really change".
     // memcmp over a range already in a mapped device buffer is far cheaper than the
     // re-upload it avoids.
     if (snapshot.allocation && snapshot.firstByte <= firstByte && snapshot.endByte >= size &&
+        (!padded || (snapshot.endByte == size && snapshot.paddedSize >= paddedSize)) &&
         std::memcmp(snapshot.allocation->memPtr + firstByte, source + firstByte, copySize) == 0)
     {
         m_mtlr->GetPerformanceMonitor().m_snapshotReuses++;
@@ -73,14 +78,18 @@ MetalSynchronizedHeapAllocator::AllocatorReservation* MetalMemoryManager::GetCac
 
     if (snapshot.allocation)
         m_snapshotAllocator.FreeReservation(snapshot.allocation);
-    snapshot.allocation = m_snapshotAllocator.AllocateBufferMemory(std::max(size, 1u), 256);
+    const uint32 allocSize = std::max({size, paddedSize, 1u});
+    snapshot.allocation = m_snapshotAllocator.AllocateBufferMemory(allocSize, 256);
     snapshot.firstByte = firstByte;
     snapshot.endByte = size;
+    snapshot.paddedSize = padded ? paddedSize : size;
     if (!snapshot.allocation)
     {
         // Out of buffer memory; the next call retries the upload.
         return nullptr;
     }
+    if (padded)
+        std::memset(snapshot.allocation->memPtr + size, 0, paddedSize - size);
     std::memcpy(snapshot.allocation->memPtr + firstByte, source + firstByte, copySize);
     m_snapshotAllocator.FlushReservation(snapshot.allocation);
     m_mtlr->GetPerformanceMonitor().m_snapshotBytes += copySize;

@@ -1159,6 +1159,11 @@ void LatteDecompiler_analyze(LatteDecompilerShaderContext* shaderContext, LatteD
 #ifdef ENABLE_METAL
 	LatteDecompiler::_initTextureBindingPointsMTL(shaderContext);
 #endif
+#ifdef ENABLE_METAL
+	// Metal: buffer index 0 is the argument buffer; uniform buffers bound directly start after it (MetalArgumentBuffer::IsDirectUniformBufferBinding)
+	if (g_renderer && g_renderer->GetType() == RendererAPI::Metal)
+		shaderContext->currentBufferBindingPointMTL = MetalArgumentBuffer::FirstDirectBufferBinding;
+#endif
 	LatteDecompiler::_initUniformBindingPoints(shaderContext);
 	LatteDecompiler::_initAttributeBindingPoints(shaderContext);
 	shaderContext->output->resourceMappingMTL.verticesPerInstanceBinding = shaderContext->currentBufferBindingPointMTL++;

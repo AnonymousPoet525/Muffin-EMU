@@ -1532,7 +1532,8 @@ namespace {
         uint64_t shaderCompileNs = 0, pipelineCompileNs = 0;
         uint32_t textureDecodes = 0;
         uint64_t textureDecodeNs = 0;
-        uint64_t drawExecuteNs = 0, drawBindNs = 0;
+        uint64_t drawExecuteNs = 0, drawBindNs = 0, drawSequenceNs = 0;
+        uint32_t drawSequences = 0;
         uint32_t jitBlocks = 0, jitInvalidations = 0, jitArenaReleases = 0, jitArenaAllocFails = 0;
         uint64_t jitCompileNs = 0;
         uint64_t frameIntervalSumUs = 0;
@@ -1567,6 +1568,8 @@ namespace {
         s.textureDecodeNs = c.textureDecodeNs.load(std::memory_order_relaxed);
         s.drawExecuteNs = c.drawExecuteNs.load(std::memory_order_relaxed);
         s.drawBindNs = c.drawBindNs.load(std::memory_order_relaxed);
+        s.drawSequences = c.drawSequences.load(std::memory_order_relaxed);
+        s.drawSequenceNs = c.drawSequenceNs.load(std::memory_order_relaxed);
         s.jitBlocks = c.jitBlocks.load(std::memory_order_relaxed);
         s.jitCompileNs = c.jitCompileNs.load(std::memory_order_relaxed);
         s.jitInvalidations = c.jitInvalidations.load(std::memory_order_relaxed);
@@ -1624,6 +1627,9 @@ namespace {
         const uint32_t drawsInWindow = (uint32_t)(b.draws - a.draws);
         const double drawUs = drawsInWindow ? (double)(b.drawExecuteNs - a.drawExecuteNs) / 1000.0 / drawsInWindow : 0.0;
         const double drawBindUs = drawsInWindow ? (double)(b.drawBindNs - a.drawBindNs) / 1000.0 / drawsInWindow : 0.0;
+        const uint32_t sequencesInWindow = b.drawSequences - a.drawSequences;
+        const double sequencesPerFrame = frames > 0.0 ? (double)sequencesInWindow / frames : 0.0;
+        const double sequenceUs = sequencesInWindow ? (double)(b.drawSequenceNs - a.drawSequenceNs) / 1000.0 / sequencesInWindow : 0.0;
         const double shaderMs = (double)(b.shaderCompileNs - a.shaderCompileNs) / 1e6;
         const double pipelineMs = (double)(b.pipelineCompileNs - a.pipelineCompileNs) / 1e6;
         const uint32_t textureDecodes = b.textureDecodes - a.textureDecodes;
@@ -1680,13 +1686,13 @@ namespace {
         }
         cemuLog_log(LogType::Force,
             "perf {:.0f}s: fps host {:.1f} game {:.1f} vsync {:.1f} (speed {:.0f}%) | ppc thread run {:.0f}% wait {:.0f}% | "
-            "gpu thread busy {:.0f}% idle {:.0f}% sync {:.0f}% (drawable {:.0f} ms) | metal gpu {:.1f} ms/frame ({:.0f}% busy, {:.1f} cb/frame, {:.0f} draws/frame, {:.1f} us per draw of which {:.1f} binding) | "
+            "gpu thread busy {:.0f}% idle {:.0f}% sync {:.0f}% (drawable {:.0f} ms) | metal gpu {:.1f} ms/frame ({:.0f}% busy, {:.1f} cb/frame, {:.0f} draws/frame, {:.1f} us per draw of which {:.1f} binding, {:.0f} sequences/frame at {:.1f} us) | "
             "compiled shaders {} ({:.0f} ms) pipelines {} ({:.0f} ms, {} on the gpu thread) | texture decodes {} ({:.0f} ms) | "
             "jit blocks {} ({:.0f} ms) invalidated {} arena released {} alloc-failed {} used {}/{} MB | thermal {} | limit: {} | "
             "frame time avg {:.1f} ms worst {:.0f} ms, {} over 50 ms | session avg {:.1f} fps",
             dt, hostFps, guestFps, vsyncRate, speedPct, ppcRun * 100.0, ppcWait * 100.0,
             gpuThreadBusy * 100.0, gpuIdle * 100.0, gpuSync * 100.0, (double)(b.drawableWaitNs - a.drawableWaitNs) / 1e6,
-            mtlMsPerFrame, mtlBusy * 100.0, cbPerFrame, drawsPerFrame, drawUs, drawBindUs,
+            mtlMsPerFrame, mtlBusy * 100.0, cbPerFrame, drawsPerFrame, drawUs, drawBindUs, sequencesPerFrame, sequenceUs,
             shaders, shaderMs, pipelines, pipelineMs, pipelinesOnGpuThread, textureDecodes, textureDecodeMs,
             jitBlocks, jitMs, b.jitInvalidations - a.jitInvalidations, b.jitArenaReleases - a.jitArenaReleases, b.jitArenaAllocFails - a.jitArenaAllocFails,
             (uint64_t)(PPCRecompiler_getJitArenaUsed() / (1024 * 1024)), (uint64_t)(PPCRecompiler_getJitArenaSize() / (1024 * 1024)),

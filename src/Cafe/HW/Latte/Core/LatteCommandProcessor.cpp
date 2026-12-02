@@ -1106,10 +1106,35 @@ void LatteCP_processCommandBuffer_continuousDrawPass(DrawPassContext& drawPassCt
 					break;
 				}
 				default:
+				{
+					// Metal: three packets that change none of the state a draw sequence sets up (shaders, render targets,
+					// textures, fixed-function state) no longer restart it. On Metal every draw re-syncs its vertex and uniform
+					// buffers and rebuilds its pipeline key, so the sequence restart (shader selection, FBO, texture views,
+					// viewport) was pure overhead, several microseconds per draw in games that issue them between draws.
+					// Other backends keep the original behaviour.
+					if (g_renderer->GetType() == RendererAPI::Metal)
+					{
+						if (itCode == IT_DRAW_INDEX_AUTO)
+						{
+							LatteCP_itDrawIndexAuto(cmdData, nWords, drawPassCtx); // non-indexed draw (GX2DrawEx)
+							break;
+						}
+						if (itCode == IT_SET_LOOP_CONST)
+							break; // the generic parser ignores it as well
+						if (itCode == IT_SURFACE_SYNC)
+						{
+							// only invalidates buffer-cache ranges (LatteCP_itSurfaceSync), which the next draw re-syncs
+							LatteCP_itSurfaceSync(cmdData);
+							drawPassCtx.notifyModifiedVertexBuffer();
+							drawPassCtx.notifyModifiedUniformBuffer();
+							break;
+						}
+					}
 					// unsupported command for fast draw
 					drawPassCtx.endDrawPass();
 					drawPassCtx.PushCurrentCommandQueuePos(cmdBeforeCommand, cmdStart, cmdEnd);
 					return;
+				}
 				}
 			}
 			else if (itHeaderType == 2)

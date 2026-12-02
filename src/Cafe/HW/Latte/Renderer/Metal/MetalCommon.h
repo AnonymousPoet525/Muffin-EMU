@@ -72,7 +72,20 @@ namespace MetalArgumentBuffer
 	constexpr uint32 IndexBuffer = VertexBufferSizeBase + LATTE_MAX_VERTEX_BUFFERS;
 	constexpr uint32 IndexBufferSize = IndexBuffer + 1;
 	constexpr uint32 IndexType = IndexBufferSize + 1;
+
+	// Uniform buffers bound straight to the shader ([[buffer(n)]]) instead of through the argument buffer. Their contents
+	// change between draws (per-object constants), and every change gave the snapshot a new offset, which made the
+	// cached argument buffer miss and be re-encoded on nearly every draw. Direct indices start at 1 (0 is the argument
+	// buffer) and stay below the lowest index a vertex buffer can take (GET_MTL_VERTEX_BUFFER_INDEX of the last of the 16
+	// vertex buffers is 12). A uniform buffer whose binding falls outside keeps its argument-buffer slot.
+	constexpr uint32 FirstDirectBufferBinding = 1;
+	constexpr uint32 DirectBufferBindingEnd = 12;
+	inline bool IsDirectUniformBufferBinding(sint32 binding)
+	{
+		return binding >= (sint32)FirstDirectBufferBinding && binding < (sint32)DirectBufferBindingEnd;
+	}
 }
+static_assert(MetalArgumentBuffer::DirectBufferBindingEnd <= GET_MTL_VERTEX_BUFFER_INDEX(LATTE_MAX_VERTEX_BUFFERS - 1), "direct uniform buffer bindings must stay below the vertex buffer indices");
 
 constexpr uint32 INVALID_UINT32 = std::numeric_limits<uint32>::max();
 constexpr size_t INVALID_OFFSET = std::numeric_limits<size_t>::max();

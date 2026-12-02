@@ -687,7 +687,7 @@ Latte::E_GX2SURFFMT LatteTexture_ReconstructGX2Format(const Latte::LATTE_SQ_TEX_
 // Disney Infinity 1.0 showed exactly that on iOS: black studio intros, and the last loading frame frozen behind the
 // Toy Box HUD. With the live answer in the hash, each state gets its own correctly compiled variant; for the state the
 // first variant was compiled in the hash is unchanged, so existing shader caches still match.
-static uint8 LatteSHRC_LiveTextureRenderTargetIndex(LatteDecompilerShader* pixelShader, uint32* contextRegisters, uint8 t)
+static uint8 LatteSHRC_LiveTextureRenderTargetIndex(LatteDecompilerShader* pixelShader, uint32* contextRegisters, uint8 t, uint8 colorBufferMask)
 {
 	const LatteContextRegister& lcr = *(const LatteContextRegister*)contextRegisters;
 	const auto& texRegister = lcr.SQ_TEX_START_PS[t];
@@ -700,7 +700,6 @@ static uint8 LatteSHRC_LiveTextureRenderTargetIndex(LatteDecompilerShader* pixel
 		return 255;
 	const auto tileMode = texRegister.word0.get_TILE_MODE();
 	const Latte::E_GX2SURFFMT format = LatteTexture_ReconstructGX2Format(texRegister.word1, texRegister.word4);
-	const uint8 colorBufferMask = LatteMRT::GetActiveColorBufferMask(pixelShader, lcr);
 	for (sint32 i = 0; i < LATTE_NUM_COLOR_TARGET; i++)
 	{
 		if ((colorBufferMask & (1 << i)) == 0)
@@ -772,11 +771,13 @@ uint64 LatteSHRC_CalcPSAuxHash(LatteDecompilerShader* pixelShader, uint32* conte
 	if (g_renderer->GetType() == RendererAPI::Metal)
 	{
 		// Textures as render targets
+		// the active colour buffers are the same for every texture unit: computed once, not once per unit
+		const uint8 colorBufferMask = pixelShader->textureUnitListCount ? LatteMRT::GetActiveColorBufferMask(pixelShader, lcr) : 0;
 		for (uint32 i = 0; i < pixelShader->textureUnitListCount; i++)
 		{
 		    uint8 t = pixelShader->textureUnitList[i];
 		    auxHash = std::rotl<uint64>(auxHash, 11);
-			auxHash += (uint64)LatteSHRC_LiveTextureRenderTargetIndex(pixelShader, contextRegisters, t);
+			auxHash += (uint64)LatteSHRC_LiveTextureRenderTargetIndex(pixelShader, contextRegisters, t, colorBufferMask);
 		}
 
 		// Color buffers

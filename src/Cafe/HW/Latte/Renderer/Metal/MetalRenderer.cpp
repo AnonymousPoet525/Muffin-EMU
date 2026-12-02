@@ -2316,6 +2316,8 @@ void MetalRenderer::streamout_rendererFinishDrawcall()
 
 void MetalRenderer::draw_beginSequence()
 {
+    PerfTelemetry::Get().drawSequences.fetch_add(1, std::memory_order_relaxed);
+    PerfTelemetry::ScopedTimer sequenceTimer(PerfTelemetry::Get().drawSequenceNs);
     m_state.m_skipDrawSequence = false;
 
     // After a GPU error iOS ignores this app's GPU work; recording more only grows memory.
@@ -2619,13 +2621,18 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
         encoderState.m_depthClipEnable = zClipEnable;
     }
 
-    // Visibility result mode
-    if (m_occlusionQuery.m_active)
+    // Visibility result mode, sent only when it differs from what this encoder already has (it was sent on every draw)
     {
-        renderCommandEncoder->setVisibilityResultMode(MTL::VisibilityResultModeCounting, (m_occlusionQuery.m_currentBuffer * OCCLUSION_QUERY_POOL_SIZE + m_occlusionQuery.m_currentIndex) * sizeof(uint64));
+        const bool counting = m_occlusionQuery.m_active;
+        const size_t visibilityOffset = counting ? (m_occlusionQuery.m_currentBuffer * OCCLUSION_QUERY_POOL_SIZE + m_occlusionQuery.m_currentIndex) * sizeof(uint64) : 0;
+        if (!encoderState.m_visibilitySet || encoderState.m_visibilityCounting != counting || encoderState.m_visibilityOffset != visibilityOffset)
+        {
+            renderCommandEncoder->setVisibilityResultMode(counting ? MTL::VisibilityResultModeCounting : MTL::VisibilityResultModeDisabled, visibilityOffset);
+            encoderState.m_visibilitySet = true;
+            encoderState.m_visibilityCounting = counting;
+            encoderState.m_visibilityOffset = visibilityOffset;
+        }
     }
-    else
-        renderCommandEncoder->setVisibilityResultMode(MTL::VisibilityResultModeDisabled, 0);
 
     // todo - how does culling behave with rects?
     // right now we just assume that their winding is always CW
@@ -3107,8 +3114,13 @@ void MetalRenderer::draw_updateUniformBuffersDirectAccess(LatteDecompilerShader*
             MetalGeneralShaderType shaderType = GetMtlGeneralShaderType(shader->shaderType);
             if (m_memoryManager->IsRangeImported(physicalAddr, uniformSize))
             {
+                // The shader reads buf.size bytes; when the game binds fewer, the block is padded with zeros once, in the
+                // snapshot, instead of PrepareUniformBufferSizes copying it into a new zeroed staging allocation (up to
+                // 64 KiB) on every draw, which also moved the binding and forced an argument-buffer re-encode each time.
+                const bool shaderBindsIt = bufferIndex < LATTE_NUM_MAX_UNIFORM_BUFFERS && shader->resourceMapping.uniformBuffersBindingPoint[bufferIndex] >= 0;
+                const uint32 paddedSize = (shaderBindsIt && buf.size > uniformSize) ? buf.size : 0;
                 auto* allocation = m_memoryManager->GetCachedSnapshot(MetalMemoryManager::UniformSnapshotBase + shaderType * MAX_MTL_BUFFERS + bufferIndex,
-                    memory_getPointerFromVirtualOffset(physicalAddr), uniformSize);
+                    memory_getPointerFromVirtualOffset(physicalAddr), uniformSize, 0, paddedSize);
 
                 if (!allocation)
                 {
@@ -3122,7 +3134,7 @@ void MetalRenderer::draw_updateUniformBuffersDirectAccess(LatteDecompilerShader*
 
                 m_state.m_uniformBuffers[shaderType][bufferIndex] = allocation->mtlBuffer;
                 m_state.m_uniformBufferOffsets[shaderType][bufferIndex] = allocation->bufferOffset;
-                m_state.m_uniformBufferSizes[shaderType][bufferIndex] = uniformSize;
+                m_state.m_uniformBufferSizes[shaderType][bufferIndex] = std::max(uniformSize, paddedSize);
             }
             else
             {
@@ -4580,7 +4592,10 @@ bool MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
                     m_crumb->suspect |= MetalDrawBreadcrumb::SUSPECT_UNIFORM_BUFFER;
             }
 
-            if (argumentEncoder)
+            // Bound directly ([[buffer(binding)]]) when the shader declares it that way (MetalArgumentBuffer::IsDirectUniformBufferBinding):
+            // its offset changes whenever the game changes the constants, and inside the argument buffer that forced a full
+            // re-encode of it. SetBuffer skips an unchanged binding and turns an offset change into a single offset update.
+            if (argumentEncoder && !MetalArgumentBuffer::IsDirectUniformBufferBinding((sint32)binding))
             {
                 argumentBindings[MetalArgumentBuffer::UniformBufferBase + i] = {MetalArgumentBinding::Type::Buffer, buffer, offset};
                 UseResourceOnce(renderCommandEncoder, buffer, MTL::ResourceUsageRead, renderStage);

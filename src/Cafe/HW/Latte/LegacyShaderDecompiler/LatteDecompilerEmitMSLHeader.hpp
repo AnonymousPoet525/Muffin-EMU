@@ -437,7 +437,8 @@ namespace LatteDecompiler
 		{
 			for (uint32 i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
 			{
-				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess())
+				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess()) &&
+					!MetalArgumentBuffer::IsDirectUniformBufferBinding(decompilerContext->output->resourceMappingMTL.uniformBuffersBindingPoint[i])) // direct ones are entry-point parameters
 					src->addFmt("constant UBuff{}* ubuff{} [[id({})]];" _CRLF, i, i, MetalArgumentBuffer::UniformBufferBase + i);
 			}
 		}
@@ -507,7 +508,8 @@ namespace LatteDecompiler
 		{
 			for (uint32 i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
 			{
-				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess())
+				if (decompilerContext->analyzer.uniformBufferAccessTracker[i].HasAccess()) &&
+					!MetalArgumentBuffer::IsDirectUniformBufferBinding(decompilerContext->output->resourceMappingMTL.uniformBuffersBindingPoint[i]))
 					src->addFmt("#define ubuff{} (*stageResources.ubuff{})" _CRLF, i, i);
 			}
 		}
@@ -582,7 +584,7 @@ namespace LatteDecompiler
 			decompilerContext->shaderSource->add("// end of shader inputs/outputs" _CRLF);
 	}
 
-	static void _emitUniformBufferDefinitions(LatteDecompilerShaderContext* decompilerContext)
+	static void _emitUniformBufferDefinitions(LatteDecompilerShaderContext* decompilerContext, bool directOnly = false)
 	{
 		auto src = decompilerContext->shaderSource;
 		// uniform buffer definition
@@ -594,6 +596,9 @@ namespace LatteDecompiler
 					continue;
 
 				cemu_assert_debug(decompilerContext->output->resourceMappingMTL.uniformBuffersBindingPoint[i] >= 0);
+				// with an argument buffer, only the uniform buffers bound directly are parameters; the rest live in StageResources
+				if (directOnly && !MetalArgumentBuffer::IsDirectUniformBufferBinding(decompilerContext->output->resourceMappingMTL.uniformBuffersBindingPoint[i]))
+					continue;
 
 				src->addFmt(", constant UBuff{}& ubuff{} [[buffer({})]]", i, i, (sint32)decompilerContext->output->resourceMappingMTL.uniformBuffersBindingPoint[i]);
 			}
@@ -695,9 +700,8 @@ namespace LatteDecompiler
                 src->addFmt(", device int* sb [[buffer({})]]" _CRLF, decompilerContext->output->resourceMappingMTL.tfStorageBindingPoint);
 		}
 
-		// uniform buffers
-		if (!usesArgumentBuffer)
-			_emitUniformBufferDefinitions(decompilerContext);
+		// uniform buffers (with an argument buffer: those bound directly, see MetalArgumentBuffer::IsDirectUniformBufferBinding)
+		_emitUniformBufferDefinitions(decompilerContext, usesArgumentBuffer);
 		// textures
 		_emitTextureDefinitions(decompilerContext);
 	}

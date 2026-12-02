@@ -46,7 +46,7 @@ public:
     /// Returns a device buffer holding `data`, reusing the previous allocation for this
     /// slot when its contents already match. `firstByte` lets a caller that knows the
     /// draw only reads from an offset onward compare and copy just that tail.
-    MetalSynchronizedHeapAllocator::AllocatorReservation* GetCachedSnapshot(uint32 slot, const void* data, uint32 size, uint32 firstByte = 0);
+    MetalSynchronizedHeapAllocator::AllocatorReservation* GetCachedSnapshot(uint32 slot, const void* data, uint32 size, uint32 firstByte = 0, uint32 paddedSize = 0);
     MetalSynchronizedHeapAllocator::AllocatorReservation* GetCachedArgumentBuffer(uint32 stage, MTL::ArgumentEncoder* encoder, const MetalArgumentBindings& bindings);
     void GetSnapshotStats(uint32& numBuffers, size_t& totalSize, size_t& freeSize) const
     {
@@ -156,6 +156,7 @@ private:
         MetalSynchronizedHeapAllocator::AllocatorReservation* allocation = nullptr;
         uint32 firstByte = 0;
         uint32 endByte = 0;
+        uint32 paddedSize = 0; // allocated length; bytes from endByte up to it are zero (uniform blocks padded to the shader size)
     } m_snapshots[SnapshotCount]{};
 
     struct ArgumentSnapshot

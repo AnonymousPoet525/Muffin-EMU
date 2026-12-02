@@ -56,6 +56,9 @@ namespace PerfTelemetry
 		// textures, buffers and argument buffers (MetalRenderer::draw_execute / BindStageResources).
 		std::atomic<uint64_t> drawExecuteNs{0};
 		std::atomic<uint64_t> drawBindNs{0};
+		// draw sequences started (shader selection, render targets, texture views, viewport: MetalRenderer::draw_beginSequence) and their cost
+		std::atomic<uint32_t> drawSequences{0};
+		std::atomic<uint64_t> drawSequenceNs{0};
 
 		// PPC recompiler
 		std::atomic<uint32_t> jitBlocks{0};
