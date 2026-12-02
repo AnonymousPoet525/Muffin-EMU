@@ -66,7 +66,8 @@ gameplay has been logged yet, so its worst scenes are unknown.
 Phase: parallel subsystem investigation (workflow), then adversarial verification, then
 implementation by a single integrator, review, local commit. No push/build until the user says so.
 
-Active: workflow `muffin-perf-investigation`, run wf_d58b721a-46a (8 read-only investigators:
+PAUSED by the user on 2026-12-02 (workflow stopped mid-investigation; nothing implemented from it yet).
+Resume only when asked. Paused: workflow `muffin-perf-investigation`, run wf_d58b721a-46a (8 read-only investigators:
 metal-draw, latte-core, cpu-jit, gpu-metal, shaders-pipelines, memory-textures, resolution-scaling,
 swap-force; one skeptic per top finding; an integration planner). If interrupted, resume it with
 Workflow({scriptPath: <session workflows/scripts/muffin-perf-investigation-wf_d58b721a-46a.js>,
