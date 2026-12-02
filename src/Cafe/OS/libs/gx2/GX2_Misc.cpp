@@ -311,6 +311,17 @@ namespace GX2
 		}
 	}
 
+	// Debug markers for GPU capture tools (variadic printf-style; the VA form takes a va_list). They return nothing and
+	// have no effect on rendering, so these are no-ops. Registering them keeps them off the unsupported-call path,
+	// which some titles hit thousands of times per second.
+	void GX2DebugTagUserString(uint32 tagType, MEMPTR<const char> formatString)
+	{
+	}
+
+	void GX2DebugTagUserStringVA(uint32 tagType, MEMPTR<const char> formatString, MEMPTR<void> args)
+	{
+	}
+
 	void GX2MiscInit()
 	{
 		cafeExportRegister("gx2", GX2Init, LogType::GX2);
@@ -331,6 +342,9 @@ namespace GX2
 		cafeExportRegister("gx2", GX2IsVideoOutReady, LogType::GX2);
 
 		cafeExportRegister("gx2", GX2Invalidate, LogType::GX2);
+
+		cafeExportRegister("gx2", GX2DebugTagUserString, LogType::GX2);
+		cafeExportRegister("gx2", GX2DebugTagUserStringVA, LogType::GX2);
 
 		sGX2MainCoreIndex = 0;
 	}

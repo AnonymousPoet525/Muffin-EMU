@@ -245,7 +245,7 @@ using HLEIDX = sint32;
 
 HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName);
 HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex);
-void PPCInterpreter_noteUnsupportedHLECall(uint32 stubAddress); // counts and logs a call to a system function Cemu does not implement
+bool PPCInterpreter_noteUnsupportedHLECall(uint32 stubAddress); // counts and logs a call to a system function Cemu does not implement; true on the first call through that stub
 std::vector<std::pair<std::string, uint64>> PPCInterpreter_getUnsupportedHLECalls(); // name and call count, most called first
 void PPCCore_InitializePointer(bool recompilerEnabled);
 

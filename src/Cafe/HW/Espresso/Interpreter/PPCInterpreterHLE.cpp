@@ -23,14 +23,15 @@ namespace
 	std::unordered_map<uint32, UnsupportedCallEntry> s_unsupportedCounts;
 }
 
-void PPCInterpreter_noteUnsupportedHLECall(uint32 stubAddress)
+// returns true only on the first call through this stub
+bool PPCInterpreter_noteUnsupportedHLECall(uint32 stubAddress)
 {
 	std::lock_guard _l(s_unsupportedCountMutex);
 	auto it = s_unsupportedCounts.find(stubAddress);
 	if (it != s_unsupportedCounts.end())
 	{
 		++it->second.count;
-		return;
+		return false;
 	}
 	const char* libFuncName = (const char*)memory_getPointerFromVirtualOffset(stubAddress + 8);
 	UnsupportedCallEntry entry;
@@ -39,6 +40,7 @@ void PPCInterpreter_noteUnsupportedHLECall(uint32 stubAddress)
 	if (s_unsupportedCounts.size() < 128)
 		cemuLog_log(LogType::Force, "Unsupported system call: {} (not implemented; returns 0)", entry.name);
 	s_unsupportedCounts.emplace(stubAddress, std::move(entry));
+	return true;
 }
 
 std::vector<std::pair<std::string, uint64>> PPCInterpreter_getUnsupportedHLECalls()
@@ -52,15 +54,21 @@ std::vector<std::pair<std::string, uint64>> PPCInterpreter_getUnsupportedHLECall
 	return result;
 }
 
+std::mutex s_hleLogMutex; // guards s_unsupportedHLECalls
+
 void PPCInterpreter_handleUnsupportedHLECall(PPCInterpreter_t* hCPU)
 {
-	PPCInterpreter_noteUnsupportedHLECall(hCPU->instructionPointer);
-	const char* libFuncName = (char*)memory_getPointerFromVirtualOffset(hCPU->instructionPointer + 8);
-	std::string tempString = fmt::format("Unsupported lib call: {}", libFuncName);
-	if (s_unsupportedHLECalls.find(tempString) == s_unsupportedHLECalls.end())
+	// repeat calls through a known stub only bump its counter; the name formatting and the set lookup run once per stub
+	if (PPCInterpreter_noteUnsupportedHLECall(hCPU->instructionPointer))
 	{
-		cemuLog_log(LogType::UnsupportedAPI, "{}", tempString);
-		s_unsupportedHLECalls.emplace(tempString);
+		const char* libFuncName = (char*)memory_getPointerFromVirtualOffset(hCPU->instructionPointer + 8);
+		std::string tempString = fmt::format("Unsupported lib call: {}", libFuncName);
+		std::lock_guard _l(s_hleLogMutex);
+		if (s_unsupportedHLECalls.find(tempString) == s_unsupportedHLECalls.end())
+		{
+			cemuLog_log(LogType::UnsupportedAPI, "{}", tempString);
+			s_unsupportedHLECalls.emplace(tempString);
+		}
 	}
 	hCPU->gpr[3] = 0;
 	PPCInterpreter_nextInstruction(hCPU);
@@ -100,16 +108,12 @@ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex)
 	return s_ppcHleTable[funcIndex];
 }
 
-std::mutex s_hleLogMutex;
-
 void PPCInterpreter_virtualHLE(PPCInterpreter_t* hCPU, unsigned int opcode)
 {
 	uint32 hleFuncId = opcode & 0xFFFF;
 	if (hleFuncId == 0xFFD0) [[unlikely]]
 	{
-		s_hleLogMutex.lock();
 		PPCInterpreter_handleUnsupportedHLECall(hCPU);
-		s_hleLogMutex.unlock();
 	}
 	else
 	{
